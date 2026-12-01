@@ -1,6 +1,6 @@
 # The co-op build of Krita on macOS
 
-**Status (2026-11-25): it builds on GitHub for Apple Silicon, and the built app passes the automatic tests on one of GitHub's Macs** (macOS 15, Apple Silicon): the engine tests, the real-API test, and the test with real brush strokes inside the app (49 checks: strokes shared while they are painted, pixels written while a stroke is held, a host + guest session with undo). It has not been used by a person on a real Mac yet, with a pen, or in a session with the Windows host. Building by hand on your own Mac has not been tried; it runs the same script.
+**Status (2026-11-30): it builds on GitHub for Apple Silicon, and the built app passes the automatic tests on one of GitHub's Macs** (macOS 15, Apple Silicon): the engine tests, the real-API test, and the test with real brush strokes inside the app (59 checks: strokes shared while they are painted, pixels written while a stroke is held, a host + guest session with undo, a guest painting across the host's unfinished stroke). A person has used an earlier build on a real Mac as a guest of the Windows host (2026-11-30); what that session showed is what protocol 5 changes. Building by hand on your own Mac has not been tried; it runs the same script.
 
 The result has to be the same thing as on Windows: Krita 5.3.4.1 (tag `v6.0.4.1`, Qt 5) + `krita-patches/coop-core.patch` + the engine `krita_coop/` built in. The engine's protocol version must match the host's, so build from the same commit of this repository as the Windows side.
 
