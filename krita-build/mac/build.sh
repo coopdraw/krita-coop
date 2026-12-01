@@ -309,6 +309,15 @@ stage_check() {
         fi
         rm -f "$pyk/$t.py" "$pyk/$t.log"
     done
+    # the icon macOS shows for the app (Finder, Dock) must be the green one
+    local icns
+    icns="$(find "$app/Contents/Resources" -maxdepth 1 -name '*.icns' | head -1)"
+    if [ -n "$icns" ] && sips -s format png -z 128 128 "$icns" --out "$WORK/app_icon.png" >/dev/null 2>&1; then
+        python3 "$COOP/krita-build/make_branding.py" --is-green "$WORK/app_icon.png" \
+            || { echo "FAILED: the app's icon is not the green one"; ok=1; }
+    else
+        echo "FAILED: could not read the app's icon ($icns)"; ok=1
+    fi
     grep -q '^native: True' "$COOP/tests/krita_bundled_probe.log" 2>/dev/null \
         || { echo "FAILED: the engine is not live inside the app"; ok=1; }
     grep -q '^RESULT: OK' "$COOP/tests/krita_integration.log" 2>/dev/null \

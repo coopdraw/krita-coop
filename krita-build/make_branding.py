@@ -54,10 +54,11 @@ def read_png(data):
         elif kind == b"IDAT":
             idat.append(body)
     w, h, depth, ctype, _comp, _flt, interlace = head
-    if (depth, ctype, interlace) != (8, 6, 0):
-        raise ValueError("only 8-bit RGBA, non-interlaced PNG files are handled")
+    if depth != 8 or ctype not in (2, 6) or interlace:
+        raise ValueError("only 8-bit RGB(A), non-interlaced PNG files are handled")
+    bpp = 4 if ctype == 6 else 3
     raw = zlib.decompress(b"".join(idat))
-    stride = w * 4
+    stride = w * bpp
     out = bytearray(h * stride)
     prev = bytearray(stride)
     p = 0
@@ -66,26 +67,31 @@ def read_png(data):
         line = bytearray(raw[p + 1:p + 1 + stride])
         p += 1 + stride
         if ft == 1:
-            for i in range(4, stride):
-                line[i] = (line[i] + line[i - 4]) & 255
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 255
         elif ft == 2:
             for i in range(stride):
                 line[i] = (line[i] + prev[i]) & 255
         elif ft == 3:
             for i in range(stride):
-                left = line[i - 4] if i >= 4 else 0
+                left = line[i - bpp] if i >= bpp else 0
                 line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
         elif ft == 4:
             for i in range(stride):
-                a = line[i - 4] if i >= 4 else 0
+                a = line[i - bpp] if i >= bpp else 0
                 b = prev[i]
-                c = prev[i - 4] if i >= 4 else 0
+                c = prev[i - bpp] if i >= bpp else 0
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
         elif ft != 0:
             raise ValueError("bad PNG filter")
         out[y * stride:(y + 1) * stride] = line
         prev = line
+    if bpp == 3:  # no alpha channel: opaque
+        rgba = bytearray(w * h * 4)
+        rgba[0::4], rgba[1::4], rgba[2::4] = out[0::3], out[1::3], out[2::3]
+        rgba[3::4] = bytes([255]) * (w * h)
+        out = rgba
     return w, h, out
 
 
@@ -142,7 +148,23 @@ def put(path, data):
     return True
 
 
+def is_green(path):
+    """Are the strongly coloured pixels of this PNG file greens? (A check for the build scripts.)"""
+    with open(path, "rb") as f:
+        _w, _h, px = read_png(f.read())
+    coloured = greens = 0
+    for i in range(0, len(px), 4):
+        r, g, b, a = px[i:i + 4]
+        if a > 200 and max(r, g, b) - min(r, g, b) > 100:
+            coloured += 1
+            greens += g > r and g > b
+    print("%s: %d of %d strongly coloured pixels are green" % (os.path.basename(path), greens, coloured))
+    return coloured > 100 and greens == coloured
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--is-green":
+        sys.exit(0 if is_green(sys.argv[2]) else 1)
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     src = os.path.join(sys.argv[1], "krita", "pics", "branding", "default")

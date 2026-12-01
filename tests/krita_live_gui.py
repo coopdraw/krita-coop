@@ -113,7 +113,10 @@ def main(*args):
         shown_name = _QApp.applicationDisplayName()
         check("this build calls itself Krita Green", shown_name == "Krita Green" and _QApp.applicationName() == "krita",
               "displayed %r, component %r" % (shown_name, _QApp.applicationName()))
-        logo = _QApp.windowIcon().pixmap(64, 64).toImage()
+        # (the logo built into the program: window icon on Windows, splash and About everywhere;
+        # macOS shows the bundle's icon file in the Dock instead, which "build.sh check" looks at)
+        from PyQt5.QtGui import QIcon as _QIcon
+        logo = _QIcon(":/krita-branding.svgz").pixmap(64, 64).toImage()
         # the colour wheel's pixels (the brush across it is grey): all of them must be greens
         wheel = [c for c in (logo.pixelColor(x, y) for x in range(logo.width()) for y in range(logo.height()))
                  if c.alpha() > 200 and c.saturation() > 100]
