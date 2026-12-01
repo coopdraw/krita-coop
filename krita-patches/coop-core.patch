@@ -1,3 +1,61 @@
+diff --git a/krita/CMakeLists.txt b/krita/CMakeLists.txt
+index e47ec92..6c6c772 100644
+--- a/krita/CMakeLists.txt
++++ b/krita/CMakeLists.txt
+@@ -230,7 +230,7 @@ if (APPLE)
+         @loader_path/../Frameworks;@executable_path/../../../../lib;@executable_path/../lib;@executable_path/../Frameworks")
+     set_target_properties(krita PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.template)
+     set_target_properties(krita PROPERTIES MACOSX_BUNDLE_GUI_IDENTIFIER "org.krita")
+-    set_target_properties(krita PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "Krita")
++    set_target_properties(krita PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "Krita Green")  # [co-op build]
+     set_target_properties(krita PROPERTIES MACOSX_BUNDLE_ICON_FILE "krita")
+     set_target_properties(krita PROPERTIES MACOSX_BUNDLE_LONG_VERSION_STRING ${KRITA_VERSION_STRING})
+     set_target_properties(krita PROPERTIES MACOSX_BUNDLE_SHORT_VERSION_STRING ${KRITA_VERSION_NUMBER_STRING})
+diff --git a/krita/main.cc b/krita/main.cc
+index dd8b580..c787b0a 100644
+--- a/krita/main.cc
++++ b/krita/main.cc
+@@ -715,8 +715,10 @@ if (!qEnvironmentVariableIsEmpty("KRITA_OPENGL_DEBUG")) {
+ 
+     /// Initialize application info, it will be used by both, Qt and
+     /// DrKonqi of the host system
++    // [co-op build] The displayed name tells this build from an official Krita (window
++    // titles, About). The component name stays "krita": settings and resources are shared.
+     KAboutData aboutData("krita",
+-                            "Krita",
++                            "Krita Green",
+                             KritaVersionWrapper::versionString(true),
+                             "", // TODO: "short description" needs new string exception
+                             KAboutLicense::GPL,
+diff --git a/krita/versioninfo.rc.in b/krita/versioninfo.rc.in
+index 90e03a3..cffcbe6 100644
+--- a/krita/versioninfo.rc.in
++++ b/krita/versioninfo.rc.in
+@@ -38,7 +38,7 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+ #define KRITA_PRODUCT_VERSION KRITA_FILE_VERSION
+ #define KRITA_PRODUCT_VERSION_STR KRITA_FILE_VERSION_STR
+ 
+-#define KRITA_DESCRIPTION_STR "Krita digital painting application"
++#define KRITA_DESCRIPTION_STR "Krita Green (unofficial co-op build of Krita)"
+ #define KRITA_FOUNDATION_STR "Krita Foundation"
+ 
+ 
+@@ -63,13 +63,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904E4"
+         BEGIN
+-            VALUE "CompanyName", KRITA_FOUNDATION_STR
++            VALUE "CompanyName", "Unofficial build, not made by the Krita Foundation"
+             VALUE "FileDescription", KRITA_DESCRIPTION_STR
+             VALUE "FileVersion", KRITA_FILE_VERSION_STR
+             VALUE "InternalName", "krita"
+             VALUE "LegalCopyright", KRITA_FOUNDATION_STR
+             VALUE "OriginalFilename", "krita.exe"
+-            VALUE "ProductName", "Krita"
++            VALUE "ProductName", "Krita Green"
+             VALUE "ProductVersion", KRITA_PRODUCT_VERSION_STR
+         END
+     END
 diff --git a/libs/image/kis_image.cc b/libs/image/kis_image.cc
 index 7d551f0..3dc8edd 100644
 --- a/libs/image/kis_image.cc
@@ -800,6 +858,21 @@ index 730c0f2..dae9b39 100644
  
              m_plugins.append(plugin);
          }
+diff --git a/plugins/extensions/pykrita/plugin/utilities.cpp b/plugins/extensions/pykrita/plugin/utilities.cpp
+index 757da57..77e710d 100644
+--- a/plugins/extensions/pykrita/plugin/utilities.cpp
++++ b/plugins/extensions/pykrita/plugin/utilities.cpp
+@@ -307,7 +307,9 @@ bool Python::setPath(const QStringList& scriptPaths)
+ #if defined Q_OS_WIN
+     bool runningInBundle = false;
+ #elif defined Q_OS_MAC
+-    bool runningInBundle = KoResourcePaths::getApplicationRoot().toLower().contains("krita.app");
++    // [co-op build] any bundle name: this build's bundle is "Krita Green.app", and a user may
++    // rename it. (With "krita.app" only, a renamed bundle silently lost all Python plugins.)
++    bool runningInBundle = KoResourcePaths::getApplicationRoot().toLower().contains(".app/");
+ #else
+     bool runningInBundle = (!qgetenv("APPDIR").isNull() &&
+                              KoResourcePaths::getApplicationRoot().contains(qgetenv("APPDIR")));
 diff --git a/plugins/extensions/pykrita/sip/krita/Document.sip b/plugins/extensions/pykrita/sip/krita/Document.sip
 index 44c30c6..e8f70bb 100644
 --- a/plugins/extensions/pykrita/sip/krita/Document.sip

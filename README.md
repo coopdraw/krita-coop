@@ -1,8 +1,10 @@
-# Krita Coop: Krita with real-time co-op drawing
+# Krita Green: Krita with real-time co-op drawing
 
 A custom build of Krita 5.3.4.1 in which two or more people work on the same canvas over the network, similar to Drawpile. One person hosts their open document; the others join with an address and a session code. Every layer is shared, and people can draw on the same layer at the same time.
 
 This is an unofficial, experimental modification. It is not made, endorsed or supported by the Krita project or KDE; please don't report its problems to them. Krita itself is at <https://krita.org>.
+
+So that it can't be mistaken for the real thing, the build calls itself **Krita Green** (window titles, About, the Mac app's name) and its logo is Krita's logo recoloured to greens (`krita-build/make_branding.py`). "Krita" and its logo are trademarks of the Stichting Krita Foundation.
 
 ## What it is made of
 
@@ -13,12 +15,12 @@ The co-op build is standard Krita plus two things from this repository. Neither 
 | Core patch | `krita-patches/coop-core.patch` (C++, about 600 lines) | Lets code inside Krita see a stroke before it ends, hold a running stroke for a moment, write pixels with a partial repaint, and learn which parts of which layers changed. |
 | Co-op engine | `krita_coop/` (Python) | Everything else: networking, the host's master copy, merging everyone's pixels, per-person undo, the docker. |
 
-The engine is built into the co-op build as one of Krita's own Python plugins and is switched on by default. There is nothing to install separately: start the co-op build and open **Settings > Dockers > Coop Drawing**.
+The engine is built into the co-op build as one of Krita's own Python plugins and is switched on by default. A copy of an older `krita_coop` plugin in Krita's user folder (`pykrita` in the resource folder) takes precedence over the built-in one: delete it. There is nothing to install separately: start the co-op build and open **Settings > Dockers > Coop Drawing**.
 
 ## Get it
 
 * **Windows:** build it with the scripts in `krita-build\windows\`: [krita-build/README.md](krita-build/README.md). With the default build tree the result is `krita-dev\pkg\krita-coop-x64-5.3.4.1\bin\krita.exe` in this folder (a self-contained folder; `krita.lnk` in it does the same), and the same as a zip for another Windows PC.
-* **macOS:** built by a GitHub workflow (Actions > macOS build), or on your own Mac with `krita-build/mac/build.sh`: [krita-build/MAC.md](krita-build/MAC.md). The Apple Silicon build passes the automatic tests on GitHub's Macs; it has not been used on a real Mac yet.
+* **macOS:** built by a GitHub workflow (Actions > macOS build), or on your own Mac with `krita-build/mac/build.sh`: [krita-build/MAC.md](krita-build/MAC.md). The Apple Silicon build passes the automatic tests on GitHub's Macs; the app is called `Krita Green.app`.
 
 The co-op build uses the same settings and brushes as a normal Krita 5.3 on the same computer. Everyone in a session needs the same version of the co-op build: a partner whose version speaks another protocol is refused.
 

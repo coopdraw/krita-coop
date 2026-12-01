@@ -8,9 +8,9 @@ The result has to be the same thing as on Windows: Krita 5.3.4.1 (tag `v6.0.4.1`
 
 1. A build is made by hand on the repository's page: **Actions > macOS build > Run workflow**. `arm64` is for Apple Silicon and takes about 25 minutes when there was a build in the last week, and about an hour and a half otherwise (see "Two caches" below); `universal` also runs on Intel Macs and takes about twice as long. To use a build that already exists, skip this step.
 2. Open the newest green run of **macOS build** and download **krita-coop-macos-…** under **Artifacts** (you have to be signed in to GitHub; downloads are kept for 30 days). Unzip it; inside is another zip with `krita.app`.
-3. The app is not signed by a registered developer, so macOS blocks it at first. After moving `krita.app` where you want it, run once in Terminal:
+3. The app is not signed by a registered developer, so macOS blocks it at first. After moving `Krita Green.app` where you want it (also next to an official Krita in Applications), run once in Terminal:
    ```bash
-   xattr -dr com.apple.quarantine /path/to/krita.app
+   xattr -dr com.apple.quarantine "/path/to/Krita Green.app"
    ```
    Then start it normally.
 4. An older "Coop Drawing" plugin may still be in Krita's resource folder on this Mac. Delete it:
@@ -31,7 +31,7 @@ krita-build/mac/build.sh all                 # or the stages one by one: source 
 ARCH=arm64 krita-build/mac/build.sh all      # only for Apple Silicon: about half the build time
 ```
 
-Everything goes into `~/krita-coop-build` (set `WORK` for another place). The app ends up in `~/krita-coop-build/app/krita.app`, and zipped next to it. After a change to the engine or the patch, run `source configure build package` again.
+Everything goes into `~/krita-coop-build` (set `WORK` for another place). The app ends up in `~/krita-coop-build/app/Krita Green.app`, and zipped next to it. After a change to the engine or the patch, run `source configure build package` again.
 
 What the stages do, and where it comes from:
 
@@ -41,7 +41,7 @@ What the stages do, and where it comes from:
 | `deps` | Python environment; `download-macos-tools.py` (KDE's CMake 3.29, Ninja, ccache); `setup-env.py --full-krita-env` (prebuilt dependencies, Qt 5 flavour; writes the file `env`) | Krita's build instructions and `build-tools/ci-scripts/macos.yml` |
 | `configure` | CMake with `macos-toolchain-krita.cmake`, deployment target 10.15, release options | the same |
 | `build` | `ninja install` into `_install` | |
-| `package` | Krita's `packaging/macos/macos-deploy.py` makes a self-contained `krita.app`; ad-hoc code signature; zip | KDE's CI, minus its signing and notarisation service |
+| `package` | Krita's `packaging/macos/macos-deploy.py` makes a self-contained `krita.app`, renamed to `Krita Green.app`; ad-hoc code signature; zip | KDE's CI, minus its signing and notarisation service |
 | `check` | starts the packaged `kritarunner` with a clean environment: is the engine built in, does the real-API test pass | this repository |
 | `gui` | starts the packaged app and runs `tests/krita_live_gui.py` in it (real brush strokes); if Krita stops making progress it prints what every thread is doing | this repository |
 

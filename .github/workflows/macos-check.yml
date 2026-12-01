@@ -41,8 +41,9 @@ jobs:
           ls -lh "$zip"
           ditto -x -k "$zip" work/app
           ls work/app
-          codesign --verify --deep work/app/krita.app && echo "signature ok"
-          lipo -archs work/app/krita.app/Contents/MacOS/krita
+          app="$(ls -d work/app/*.app | head -1)"
+          codesign --verify --deep "$app" && echo "signature ok"
+          lipo -archs "$app/Contents/MacOS/krita"
           sw_vers
 
       - name: Check the packaged app

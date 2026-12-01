@@ -101,6 +101,10 @@ powershell -ExecutionPolicy Bypass -File tests\run_live_gui.ps1     # real brush
 | `Document.coopApiVersion()`, `coopSetTracking()`, `coopTakeDirty()`, `coopIsIdle()`, `coopHasStrokes()`, `coopActivity()`, `coopPause()`, `coopResume()` | Python side of the above |
 | `plugins/python/CMakeLists.txt`, `PythonPluginManager` | installs `krita_coop` with Krita's own plugins, on by default; a module described twice (an old copy in the user's folder) is listed once |
 | `KRITA_FORCE_PYTHON_PLUGINS` | environment variable that enables Python plugins for one run (used by the tests) |
+| `krita/main.cc`, `krita/CMakeLists.txt`, `versioninfo.rc.in` | the build calls itself "Krita Green" (displayed name only; the component name stays `krita`, so settings and resources are those of a normal Krita) |
+| `utilities.cpp` (`Python::setPath`) | a Mac bundle is recognised by `.app/` in its path, not by the name `krita.app`: renamed bundles lost all Python plugins |
+
+Not in the patch: the green logo. `krita-build/make_branding.py` writes `krita/pics/branding/Green/` from Krita's `default` branding (run by `sync-plugin.bat` and `build.sh source`), and the build is configured with `-DBRANDING=Green`.
 
 Two things to know when changing this:
 

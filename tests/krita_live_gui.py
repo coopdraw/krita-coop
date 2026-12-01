@@ -108,12 +108,36 @@ def main(*args):
               engine_dir != os.path.normcase(os.path.join(os.path.dirname(HERE), "krita_coop")))
         check("the Coop Drawing docker is there without installing anything",
               any(d.objectName() == "krita_coop_docker" for d in k.dockers()))
+        # the build tells itself from an official Krita: by name, and by a green logo
+        from PyQt5.QtWidgets import QApplication as _QApp
+        shown_name = _QApp.applicationDisplayName()
+        check("this build calls itself Krita Green", shown_name == "Krita Green" and _QApp.applicationName() == "krita",
+              "displayed %r, component %r" % (shown_name, _QApp.applicationName()))
+        logo = _QApp.windowIcon().pixmap(64, 64).toImage()
+        # the colour wheel's pixels (the brush across it is grey): all of them must be greens
+        wheel = [c for c in (logo.pixelColor(x, y) for x in range(logo.width()) for y in range(logo.height()))
+                 if c.alpha() > 200 and c.saturation() > 100]
+        greens = [c for c in wheel if c.green() > c.red() and c.green() > c.blue()]
+        check("its logo is green", len(wheel) > 100 and len(greens) == len(wheel),
+              "%d of %d coloured pixels are green" % (len(greens), len(wheel)))
+        try:
+            logo.save(os.path.join(HERE, "krita_live_gui.icon.png"))
+        except Exception:  # noqa: BLE001
+            pass
 
         ip = k.action("level_of_detail_mode")
         if ip is not None and ip.isChecked():
             ip.trigger()
             restore.append(ip)  # the setting is kept in kritarc: put it back afterwards
             note("Instant Preview switched off for the test")
+        # The brush in use is whatever was last picked in any Krita on this computer (the settings
+        # are shared): take a known one, whose painting mode can be switched.
+        wanted = "b) Basic-5 Size"
+        presets = k.resources("preset")
+        if wanted in presets:
+            view.setCurrentBrushPreset(presets[wanted])
+        else:
+            note("brush preset %r not found; using the current one" % wanted)
         view.setBrushSize(60.0)
         try:
             note("brush preset: %s, size %.0f" % (view.currentBrushPreset().name(), view.brushSize()))

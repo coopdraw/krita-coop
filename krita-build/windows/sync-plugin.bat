@@ -8,3 +8,6 @@ mkdir "%DEST%" || exit /b 1
 copy /y "%COOP_REPO%\krita_coop\*.py" "%DEST%\" >nul || exit /b 1
 copy /y "%COOP_REPO%\krita_coop\*.html" "%DEST%\" >nul || exit /b 1
 copy /y "%COOP_REPO%\krita_coop\*.desktop" "%DEST%\" >nul || exit /b 1
+rem The green logo of "Krita Green" (krita\pics\branding\Green, used with -DBRANDING=Green);
+rem rewrites nothing when it is up to date.
+python "%COOP_REPO%\krita-build\make_branding.py" "%KD%\krita" || exit /b 1

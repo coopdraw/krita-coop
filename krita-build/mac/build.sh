@@ -10,7 +10,7 @@
 #   deps       Python environment, KDE's build tools and prebuilt dependencies
 #   configure  CMake
 #   build      compile and install into $WORK/krita/_install
-#   package    make a self-contained krita.app and zip it
+#   package    make a self-contained "Krita Green.app" and zip it
 #   check      start the packaged kritarunner and check the built-in engine
 #   gui        real brush strokes inside the packaged app (tests/krita_live_gui.py); not part of "all"
 #   cachestats how much of the last build came out of the caches (ccache, moccache.py); not part of "all"
@@ -68,6 +68,8 @@ stage_source() {
     rm -rf plugins/python/krita_coop
     mkdir -p plugins/python/krita_coop
     cp "$COOP"/krita_coop/*.py "$COOP"/krita_coop/*.html "$COOP"/krita_coop/*.desktop plugins/python/krita_coop/
+    # the green logo of "Krita Green" (krita/pics/branding/Green, used with -DBRANDING=Green)
+    python3 "$COOP/krita-build/make_branding.py" "$SRC"
     if [ ! -d krita-deps-management ]; then
         git clone --depth=1 https://invent.kde.org/packaging/krita-deps-management.git
     fi
@@ -156,7 +158,7 @@ EOF
     mkdir -p _build
     cd _build
     cmake -G Ninja "$SRC" \
-        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_BUILD_TYPE=Release -DBRANDING=Green \
         -DHIDE_SAFE_ASSERTS=ON -DBUILD_TESTING=OFF -DKRITA_ENABLE_PCH=OFF -DFOUNDATION_BUILD=ON \
         -DCMAKE_INSTALL_PREFIX="$SRC/_install" \
         -DCMAKE_TOOLCHAIN_FILE="$SRC/krita-deps-management/tools/macos-toolchain-krita.cmake" \
@@ -256,6 +258,8 @@ stage_package() {
     # Krita's own deploy script: copies frameworks, plugins and Python into the bundle
     python3 -u packaging/macos/macos-deploy.py --install-dir "$SRC/_install" --output-dir "$APP_DIR" --krita-source "$SRC"
     local app
+    # Its own name, so that it can sit next to an official krita.app (also in Applications)
+    mv "$APP_DIR/krita.app" "$APP_DIR/Krita Green.app"
     app="$(ls -d "$APP_DIR"/*.app | head -1)"
     # KDE signs with its own certificate. Without one, an ad-hoc signature is the minimum
     # Apple Silicon needs to run the app at all.
