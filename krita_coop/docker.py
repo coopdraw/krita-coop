@@ -94,16 +94,21 @@ class CoopDocker(DockWidget):
         self.layer_lbl = QLabel()
         self.layer_lbl.setWordWrap(True)
         sl.addWidget(self.layer_lbl)
-        urow = QHBoxLayout()
+        # Ctrl+Z / Edit > Undo already undo your own last change in the shared document. These two
+        # buttons do the same and are only shown if Krita's Undo/Redo could not be taken over.
+        self.undo_row = QWidget()
+        urow = QHBoxLayout(self.undo_row)
+        urow.setContentsMargins(0, 0, 0, 0)
         self.undo_btn = QPushButton("Undo mine")
-        self.undo_btn.setToolTip("Undo your own last change (same as Ctrl+Z in the shared document)")
+        self.undo_btn.setToolTip("Undo your own last change")
         self.undo_btn.clicked.connect(lambda: self.ctl.request("undo"))
         urow.addWidget(self.undo_btn)
         self.redo_btn = QPushButton("Redo mine")
-        self.redo_btn.setToolTip("Redo your own last undone change (same as Ctrl+Shift+Z)")
+        self.redo_btn.setToolTip("Redo your own last undone change")
         self.redo_btn.clicked.connect(lambda: self.ctl.request("redo"))
         urow.addWidget(self.redo_btn)
-        sl.addLayout(urow)
+        self.undo_row.setVisible(False)
+        sl.addWidget(self.undo_row)
         self.undo_lbl = QLabel()  # only shown while an undo is waiting for something, or undo is off
         self.undo_lbl.setWordWrap(True)
         self.undo_lbl.setVisible(False)
@@ -259,6 +264,7 @@ class CoopDocker(DockWidget):
         elif u.get("waiting"):
             self.undo_lbl.setText('<span style="color:gray">Undo: %s</span>' % WAITING_TEXT.get(u["waiting"], ""))
         self.undo_lbl.setVisible(bool(u.get("broken") or u.get("waiting")))
+        self.undo_row.setVisible(bool(self.ctl.undo_fallback))
         self.undo_btn.setEnabled(not u.get("broken") and s.live)
         self.redo_btn.setEnabled(not u.get("broken") and s.live)
 

@@ -41,6 +41,7 @@ class Controller(QObject):
         self._errors = 0
         self._ip_restore = False  # Instant Preview was on before the session
         self.router = None  # undokeys.UndoRouter, created with the first session
+        self.undo_fallback = False  # Krita's Undo/Redo could not be taken over: the docker shows buttons
         try:
             Krita.instance().notifier().applicationClosing.connect(self.shutdown)
         except Exception:  # noqa: BLE001
@@ -60,8 +61,6 @@ class Controller(QObject):
         doc = document or Krita.instance().activeDocument()
         if doc is None:
             raise RuntimeError("Open (or create) the document you want to share first.")
-        if doc.animationLength() > 1 and doc.fullClipRangeEndTime() > 0:
-            self._emit("warn", "Animated documents are shared one frame at a time (the current frame only).")
         s = HostSession(KritaDoc(doc), name, port=port)
         s.start()  # raises OSError if the port is taken
         self.public_ip = None
@@ -149,6 +148,7 @@ class Controller(QObject):
     def _begin(self, s):
         self.session = s
         self._errors = 0
+        self.undo_fallback = False
         self._instant_preview(False)
         self.timer.start(s.cfg.tick_ms)
         try:
@@ -158,6 +158,7 @@ class Controller(QObject):
                 self.router.install()
             self.router.session_started(s)
         except Exception:  # noqa: BLE001
+            self.undo_fallback = True
             self.report("warn", "Couldn't take over Undo/Redo (use the docker's Undo mine/Redo mine buttons):\n"
                         + traceback.format_exc())
         self._flush_events()

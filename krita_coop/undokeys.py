@@ -147,6 +147,7 @@ class UndoRouter(QObject):
     def session_started(self, session):
         self.sync()
         if not any(e.redirected for e in self.wins) and Krita.instance().windows():
+            self.ctl.undo_fallback = True
             self.ctl.report("warn", "Couldn't take over Undo/Redo in Krita's window. Use the "
                                     "“Undo mine”/“Redo mine” buttons in this docker.")
 

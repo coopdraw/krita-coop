@@ -67,7 +67,7 @@ def main(*args):
         lines.append("undo router: %s, windows adopted: %d" % (
             type(ctl.router).__name__, len(ctl.router.wins) if ctl.router else -1))
         ctl.router.sync()
-        dock.undo_btn.click()  # nothing of mine to undo yet
+        ctl.request("undo")  # (what Ctrl+Z does) nothing of mine to undo yet
         for _ in range(10):
             ctl._tick()
             g.tick()
@@ -96,6 +96,16 @@ def main(*args):
             errs.append("status text")
         if hasattr(dock, "cursor_chk") or not ctl.share_cursor:
             errs.append("cursor option")
+        # the Undo mine / Redo mine buttons only appear when Ctrl+Z could not be taken over
+        lines.append("undo buttons shown: %s" % dock.undo_row.isVisibleTo(dock))
+        if dock.undo_row.isVisibleTo(dock):
+            errs.append("undo buttons shown")
+        ctl.undo_fallback = True
+        dock._update_status()
+        if not dock.undo_row.isVisibleTo(dock):
+            errs.append("undo buttons not shown as a fallback")
+        ctl.undo_fallback = False
+        dock._update_status()
         # (kritarunner has no selected layer, so the "not shared" warning shows here)
         if "is shared with everyone" in dock.layer_lbl.text():
             errs.append("layer line")

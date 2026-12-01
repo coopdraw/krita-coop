@@ -45,7 +45,7 @@ What waits until you finish what you are doing:
 * **Join:** open the **Join** tab, paste the invite as it is, and press **Join**. A new document opens with the host's layers.
 * **The address in the invite** is the one the internet sees for the host's computer; with a VPN on, that is the VPN's address. To find it, the host's Krita asks a public "what is my address" service (`api.ipify.org`, else `checkip.amazonaws.com`) when hosting starts and every two minutes while it lasts. Nothing but that request is sent, and nothing is asked when you are not hosting. If the lookup fails, the invite has the address in your own network and the docker says so.
 * **Draw:** draw on any layer. Anyone can paint, erase, transform, lock, rename, reorder, group or delete any layer.
-* **Undo:** Ctrl+Z (Cmd+Z on a Mac), Edit > Undo and the toolbar button undo **your own** last change in the shared document. Paint someone else put on top of it stays. Redo works the same way. The docker also has **Undo mine** and **Redo mine** buttons. A successful undo is not announced; when Ctrl+Z can't do the obvious thing, a short note appears on the canvas. See [Undo during a session](#undo-during-a-session).
+* **Undo:** Ctrl+Z (Cmd+Z on a Mac), Edit > Undo and the toolbar button undo **your own** last change in the shared document. Paint someone else put on top of it stays. Redo works the same way. A successful undo is not announced; when Ctrl+Z can't do the obvious thing, a short note appears on the canvas. See [Undo during a session](#undo-during-a-session).
 * **Chat and cursors:** the docker has a chat box, and each person's cursor is shown on the others' canvas.
 
 ### Networking
