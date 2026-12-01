@@ -96,16 +96,9 @@ def main(*args):
             errs.append("status text")
         if hasattr(dock, "cursor_chk") or not ctl.share_cursor:
             errs.append("cursor option")
-        # the Undo mine / Redo mine buttons only appear when Ctrl+Z could not be taken over
-        lines.append("undo buttons shown: %s" % dock.undo_row.isVisibleTo(dock))
-        if dock.undo_row.isVisibleTo(dock):
-            errs.append("undo buttons shown")
-        ctl.undo_fallback = True
-        dock._update_status()
-        if not dock.undo_row.isVisibleTo(dock):
-            errs.append("undo buttons not shown as a fallback")
-        ctl.undo_fallback = False
-        dock._update_status()
+        # Ctrl+Z is the undo: the docker has no undo buttons of its own
+        if hasattr(dock, "undo_btn") or hasattr(dock, "redo_btn"):
+            errs.append("undo buttons")
         # (kritarunner has no selected layer, so the "not shared" warning shows here)
         if "is shared with everyone" in dock.layer_lbl.text():
             errs.append("layer line")
