@@ -310,8 +310,11 @@ stage_check() {
         rm -f "$pyk/$t.py" "$pyk/$t.log"
     done
     # the icon macOS shows for the app (Finder, Dock) must be the green one
-    local icns
-    icns="$(find "$app/Contents/Resources" -maxdepth 1 -name '*.icns' | head -1)"
+    # (the bundle also holds icons for file types; the app's own is named in Info.plist)
+    local icns icon_name
+    icon_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist" 2>/dev/null || echo krita)"
+    icns="$app/Contents/Resources/${icon_name%.icns}.icns"
+    ls "$app/Contents/Resources"/*.icns || true
     if [ -n "$icns" ] && sips -s format png -z 128 128 "$icns" --out "$WORK/app_icon.png" >/dev/null 2>&1; then
         python3 "$COOP/krita-build/make_branding.py" --is-green "$WORK/app_icon.png" \
             || { echo "FAILED: the app's icon is not the green one"; ok=1; }
