@@ -27,6 +27,10 @@ def main(*args):
         d = Krita.instance().createDocument(64, 64, "probe", "RGBA", "U8", "", 72.0)
         kd = KritaDoc(d)
         lines.append("native: %s" % kd.native)  # True: this Krita has the core patch
+        lines.append("can bake: %s" % kd.can_bake)
+        # the address lookup needs working https (or http) in the Python inside Krita
+        from krita_coop import net
+        lines.append("public address lookup: %s" % ("ok" if net.public_address() else "none"))
         kd.release()
         d.close()
     except BaseException:  # noqa: BLE001

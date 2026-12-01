@@ -10,6 +10,7 @@ import hmac
 import itertools
 import os
 import queue
+import re
 import secrets
 import socket
 import threading
@@ -65,6 +66,76 @@ def local_addresses():
     except OSError:
         pass
     return sorted(a for a in found if not a.startswith("127."))
+
+
+def best_local_address(addrs):
+    """The one to put into an invite when the public address is not known: a home-network
+    address rather than a VPN-internal one."""
+    def rank(a):
+        if a.startswith("192.168."):
+            return 0
+        if a.startswith("172."):
+            return 1
+        if a.startswith("10."):
+            return 2
+        return 3
+    return min(addrs, key=rank) if addrs else None
+
+
+# Services that answer with the caller's address as plain text. Nothing but the request itself
+# is sent. (https first; plain http in case the Python inside Krita has no certificates.)
+PUBLIC_IP_SERVICES = ("https://api.ipify.org", "https://checkip.amazonaws.com",
+                      "http://api.ipify.org", "http://checkip.amazonaws.com")
+
+
+def public_address(timeout=3.0, services=PUBLIC_IP_SERVICES):
+    """This machine's IPv4 address as the internet sees it, or None. With a VPN on that is the
+    VPN's address, the one a partner elsewhere has to connect to. Blocks: call it from a thread."""
+    import ipaddress
+    import urllib.request
+    for url in services:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": APP_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                text = r.read(64).decode("ascii", "replace").strip()
+            ip = ipaddress.ip_address(text)
+            if ip.version == 4 and ip.is_global:
+                return str(ip)
+        except Exception:  # noqa: BLE001 - no network, no certificates, a strange answer: try the next
+            continue
+    return None
+
+
+APP_AGENT = "krita-coop"
+_INVITE_CODE = re.compile(r"^[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}$")
+
+
+def make_invite(address, port, code):
+    """What the host sends: one line that can be pasted as it is into the Join tab."""
+    return "%s:%d %s" % (address, port, code)
+
+
+def parse_invite(text):
+    """``"203.0.113.5:27760 ABCD-EFGH"`` -> ``("203.0.113.5:27760", "ABCD-EFGH")``.
+
+    Tolerant: any text around it, commas or slashes between the two, the code without its dash,
+    and the older ``address: ... or ...  code: ...`` form (the first address is taken)."""
+    tokens = [t.strip("()<>\"',;") for t in re.split(r"[\s/|]+", str(text))]
+    tokens = [t for t in tokens if t and not t.endswith(":")]
+    address = None
+    for t in tokens:
+        if t.startswith("[") or "." in t or t.count(":") == 1 or t.lower() == "localhost":
+            address = t
+            break
+    if address is None:
+        raise ValueError("Paste the invite the host sent you (an address and a code).")
+    code = None
+    for t in tokens:
+        if t is not address and _INVITE_CODE.match(t):
+            code = t.upper()
+    if code is None:
+        raise ValueError("The session code is missing: paste the whole invite the host sent you.")
+    return address, code
 
 
 def parse_address(text, default_port=DEFAULT_PORT):

@@ -4,6 +4,7 @@ Krita creates one docker per main window, so the session (and its timer)
 lives here and every docker is just a view of it.
 """
 
+import threading
 import time
 import traceback
 
@@ -33,7 +34,10 @@ class Controller(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.cursors = CursorSharing()
-        self.share_cursor = self.setting("share_cursor", "true") == "true"
+        self.share_cursor = True  # always: each person's cursor is shown on the others' canvas
+        self.public_ip = None  # the host's address as the internet sees it, once looked up
+        self._ip_found = []  # filled by the lookup thread
+        self._ip_asked = -1e9
         self._errors = 0
         self._ip_restore = False  # Instant Preview was on before the session
         self.router = None  # undokeys.UndoRouter, created with the first session
@@ -60,8 +64,40 @@ class Controller(QObject):
             self._emit("warn", "Animated documents are shared one frame at a time (the current frame only).")
         s = HostSession(KritaDoc(doc), name, port=port)
         s.start()  # raises OSError if the port is taken
+        self.public_ip = None
+        self._ip_asked = -1e9
         self._begin(s)
+        self.lookup_public_ip()
         return s
+
+    # ---- the address to give to others ---------------------------------------------
+    def lookup_public_ip(self, min_age=0.0):
+        """Ask (in the background) which address the internet sees for this computer: with a
+        VPN on, that is the VPN's. The docker shows it and puts it into the invite."""
+        now = time.perf_counter()
+        if now - self._ip_asked < min_age:
+            return
+        self._ip_asked = now
+        found = self._ip_found
+
+        def work():
+            found.append(net.public_address())
+        threading.Thread(target=work, name="krita-coop-address", daemon=True).start()
+
+    def _take_public_ip(self):
+        if self._ip_found:
+            ip = self._ip_found.pop()
+            del self._ip_found[:]
+            if ip != self.public_ip and (ip is not None or self.public_ip is None):
+                changed = self.public_ip is not None
+                self.public_ip = ip
+                if changed:
+                    self._emit("warn", "Your address changed to %s: send your partner a new invite." % ip)
+                self.changed.emit()
+
+    def invite_address(self):
+        """The address for the invite: the public one if known, else a local one, else None."""
+        return self.public_ip or net.best_local_address(net.local_addresses())
 
     def join(self, name, address, code):
         if self.session is not None:
@@ -180,6 +216,9 @@ class Controller(QObject):
                 self.cursors.update(s, self.share_cursor)
             except Exception:  # noqa: BLE001
                 pass
+        if s.role == "host":
+            self._take_public_ip()
+            self.lookup_public_ip(min_age=120.0)  # a VPN's address can change while hosting
         self._flush_events()
         if s.closed:
             self._end()
@@ -195,9 +234,15 @@ class Controller(QObject):
             return
         events, s.events = s.events, []
         for kind, text in events:
-            self._emit(kind, text)
+            if kind == "undo":
+                continue  # an undo that worked: the picture shows it
             if kind == "undo-warn":
-                self._float(text)  # Ctrl+Z didn't do the obvious thing: say why, where the user looks
+                # Ctrl+Z didn't do the obvious thing: say why, on the canvas where the user looks
+                # (not in the chat). "Nothing to undo" needs no explanation.
+                if not text.startswith("Nothing of yours"):
+                    self._float(text)
+                continue
+            self._emit(kind, text)
 
 
 _INSTANCE = None

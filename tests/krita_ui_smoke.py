@@ -74,10 +74,31 @@ def main(*args):
             QCoreApplication.processEvents()
             time.sleep(0.01)
         dock._update_status()
-        lines.append("undo label: " + dock.undo_lbl.text())
-        lines.append("undo message: %s" % any("Nothing of yours to undo" in h[2] for h in ctl.history))
-        lines.append("invite: " + dock._invite_text())
         errs = [t for t in [h[2] for h in ctl.history] if "Internal error" in t or "Undo routing problem" in t]
+        # the docker stays quiet about undo: no count, and nothing in the chat
+        lines.append("undo label shown: %s" % dock.undo_lbl.isVisibleTo(dock))
+        quiet = not any("undo" in h[2].lower() for h in ctl.history)
+        lines.append("no undo messages in the chat: %s" % quiet)
+        if not quiet:
+            errs.append("undo message in the chat")
+        # the invite is one line that the Join tab takes as it is
+        invite = dock._invite_text()
+        ctl.public_ip = "203.0.113.5"
+        with_public = dock._invite_text()
+        lines.append("invite: %s (lookup pending) / %s" % (invite, with_public))
+        from krita_coop import net as _net
+        if _net.parse_invite(with_public) != ("203.0.113.5:%d" % s.port, s.code) or                 _net.parse_invite(invite)[1] != s.code:
+            errs.append("the invite does not parse back")
+        dock._update_status()
+        status = dock.status_lbl.text()
+        lines.append("status with a public address: " + status.replace("<br>", " | "))
+        if "203.0.113.5:%d" % s.port not in status or s.code not in status or "Hosting" in status                 or "Live mode" in status:
+            errs.append("status text")
+        if hasattr(dock, "cursor_chk") or not ctl.share_cursor:
+            errs.append("cursor option")
+        # (kritarunner has no selected layer, so the "not shared" warning shows here)
+        if "is shared with everyone" in dock.layer_lbl.text():
+            errs.append("layer line")
         lines.append("controller errors: %s" % errs[:2])
         g.stop("done")
         ctl.leave()

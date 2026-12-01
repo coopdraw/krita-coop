@@ -8,13 +8,13 @@ from krita import DockWidget
 try:
     from PyQt5.QtCore import Qt, QTimer
     from PyQt5.QtGui import QTextCursor
-    from PyQt5.QtWidgets import (QApplication, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    from PyQt5.QtWidgets import (QApplication, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                  QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
                                  QVBoxLayout, QWidget)
 except ImportError:  # Krita 6 / PyQt6
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtGui import QTextCursor
-    from PyQt6.QtWidgets import (QApplication, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    from PyQt6.QtWidgets import (QApplication, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                  QLineEdit, QMessageBox, QPushButton, QSpinBox, QTabWidget, QTextBrowser,
                                  QVBoxLayout, QWidget)
 
@@ -56,7 +56,7 @@ class CoopDocker(DockWidget):
         self.start_tabs = QTabWidget()
         host_page = QWidget()
         hl = QFormLayout(host_page)
-        hl.addRow(QLabel("Share the document you have open.\nOthers join with your address and code."))
+        hl.addRow(QLabel("Share the document you have open.\nOthers join with the invite you send them."))
         self.port_spin = QSpinBox()
         self.port_spin.setRange(1024, 65535)
         self.port_spin.setValue(int(self.ctl.setting("port", str(net.DEFAULT_PORT)) or net.DEFAULT_PORT))
@@ -68,15 +68,14 @@ class CoopDocker(DockWidget):
 
         join_page = QWidget()
         jl = QFormLayout(join_page)
-        self.addr_edit = QLineEdit(self.ctl.setting("last_address", ""))
-        self.addr_edit.setPlaceholderText("192.168.1.20:%d" % net.DEFAULT_PORT)
-        jl.addRow("Address:", self.addr_edit)
-        self.code_edit = QLineEdit()
-        self.code_edit.setPlaceholderText("ABCD-EFGH")
-        jl.addRow("Code:", self.code_edit)
+        jl.addRow(QLabel("Paste the invite the host sent you:"))
+        self.invite_edit = QLineEdit()
+        self.invite_edit.setPlaceholderText("203.0.113.5:%d ABCD-EFGH" % net.DEFAULT_PORT)
+        self.invite_edit.setToolTip("The host's address and the session code, as copied with \"Copy invite\"")
+        jl.addRow(self.invite_edit)
         self.join_btn = QPushButton("Join")
         self.join_btn.clicked.connect(self._join)
-        self.code_edit.returnPressed.connect(self._join)
+        self.invite_edit.returnPressed.connect(self._join)
         jl.addRow(self.join_btn)
         self.start_tabs.addTab(join_page, "Join")
         lay.addWidget(self.start_tabs)
@@ -89,7 +88,7 @@ class CoopDocker(DockWidget):
         self.status_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         sl.addWidget(self.status_lbl)
         self.copy_btn = QPushButton("Copy invite")
-        self.copy_btn.setToolTip("Copy the address and code to send to your partner")
+        self.copy_btn.setToolTip("Copy your address and the code as one line; your partner pastes it into the Join tab")
         self.copy_btn.clicked.connect(self._copy_invite)
         sl.addWidget(self.copy_btn)
         self.layer_lbl = QLabel()
@@ -105,13 +104,10 @@ class CoopDocker(DockWidget):
         self.redo_btn.clicked.connect(lambda: self.ctl.request("redo"))
         urow.addWidget(self.redo_btn)
         sl.addLayout(urow)
-        self.undo_lbl = QLabel()
+        self.undo_lbl = QLabel()  # only shown while an undo is waiting for something, or undo is off
         self.undo_lbl.setWordWrap(True)
+        self.undo_lbl.setVisible(False)
         sl.addWidget(self.undo_lbl)
-        self.cursor_chk = QCheckBox("Share my cursor")
-        self.cursor_chk.setChecked(self.ctl.share_cursor)
-        self.cursor_chk.toggled.connect(self._cursor_toggled)
-        sl.addWidget(self.cursor_chk)
         self.leave_btn = QPushButton("Leave session")
         self.leave_btn.clicked.connect(self._leave)
         sl.addWidget(self.leave_btn)
@@ -165,8 +161,9 @@ class CoopDocker(DockWidget):
 
     def _join(self):
         try:
-            self.ctl.set_setting("last_address", self.addr_edit.text().strip())
-            self.ctl.join(self._name(), self.addr_edit.text(), self.code_edit.text())
+            address, code = net.parse_invite(self.invite_edit.text())
+            self.ctl.join(self._name(), address, code)
+            self.invite_edit.clear()
         except Exception as e:  # noqa: BLE001
             self._error(str(e))
 
@@ -185,23 +182,19 @@ class CoopDocker(DockWidget):
             s.send_chat(text)
             self.chat_edit.clear()
 
-    def _cursor_toggled(self, on):
-        self.ctl.share_cursor = bool(on)
-        self.ctl.set_setting("share_cursor", "true" if on else "false")
-        s = self.ctl.session
-        if not on and s is not None:
-            s.send_cursor(None, None)
-
     def _invite_text(self):
+        """One line the partner pastes as it is: address:port and the code."""
         s = self.ctl.session
-        addrs = net.local_addresses() or ["<your IP address>"]
-        return "Krita Coop - address: %s  code: %s" % (" or ".join("%s:%d" % (a, s.port) for a in addrs), s.code)
+        return net.make_invite(self.ctl.invite_address() or "<your IP address>", s.port, s.code)
 
     def _copy_invite(self):
         s = self.ctl.session
         if s is not None and s.role == "host":
             QApplication.clipboard().setText(self._invite_text())
-            self._append("info", "Invite copied to the clipboard.")
+            self._append("info", "Invite copied.")
+            if self.ctl.public_ip is None:
+                self._append("warn", "Your public address could not be looked up, so the invite has your local "
+                                     "address. A partner on another network needs your public (or VPN) address.")
 
     def _error(self, text):
         self._append("error", text)
@@ -236,10 +229,10 @@ class CoopDocker(DockWidget):
         people = ", ".join(("%s (you)" % n if pid == s.my_id else n) for pid, n in sorted(st["peers"].items()))
         lines = []
         if st["role"] == "host":
-            addrs = net.local_addresses()
-            lines.append("<b>Hosting</b> - code <b>%s</b>" % html.escape(st["code"]))
-            lines.append("Address: %s" % (", ".join("%s:%d" % (a, st["port"]) for a in addrs) or
-                                          "port %d" % st["port"]))
+            address = self.ctl.invite_address()
+            lines.append("Address: <b>%s</b>" % ("%s:%d" % (html.escape(address), st["port"]) if address
+                                                 else "port %d" % st["port"]))
+            lines.append("Code: <b>%s</b>" % html.escape(st["code"]))
             self.copy_btn.setVisible(True)
         else:
             state = {"connecting": "Connecting...", "handshake": "Joining...", "live": "Connected"}.get(
@@ -255,32 +248,24 @@ class CoopDocker(DockWidget):
                          'and groups are).</span>' % st["unsupported"])
         lines.append('<span style="color:gray">sent %s, received %s</span>'
                      % (_fmt_bytes(st["out"]), _fmt_bytes(st["in"])))
-        if s.doc is not None:
-            if getattr(s.doc, "native", False):
-                lines.append('<span style="color:gray">Live mode: strokes are shared while they are '
-                             'painted, also while you draw.</span>')
-            else:
-                lines.append('<span style="color:gray">Standard Krita: others\' strokes appear here when you '
-                             'lift the pen (the co-op build of Krita shares them live).</span>')
+        if s.doc is not None and not getattr(s.doc, "native", False):
+            lines.append('<span style="color:#e0a030">This is not the co-op build of Krita: others\' strokes '
+                         'appear here only when you lift the pen.</span>')
         self.status_lbl.setText("<br>".join(lines))
 
         u = st.get("undo") or {}
         if u.get("broken"):
             self.undo_lbl.setText('<span style="color:#d9534f">Undo is off for this session (internal error).</span>')
-        else:
-            text = "Your undo: %d  |  redo: %d" % (u.get("undo", 0), u.get("redo", 0))
-            if u.get("waiting"):
-                text += ' <span style="color:gray">- %s</span>' % WAITING_TEXT.get(u["waiting"], "")
-            self.undo_lbl.setText(text)
+        elif u.get("waiting"):
+            self.undo_lbl.setText('<span style="color:gray">Undo: %s</span>' % WAITING_TEXT.get(u["waiting"], ""))
+        self.undo_lbl.setVisible(bool(u.get("broken") or u.get("waiting")))
         self.undo_btn.setEnabled(not u.get("broken") and s.live)
         self.redo_btn.setEnabled(not u.get("broken") and s.live)
 
         sid, name, kind = s.active_layer()
-        if s.doc is None:
-            self.layer_lbl.setText("")
-        elif sid is None:
+        # Paint layers and groups are shared; say something only about a layer that is not.
+        not_shared = s.doc is not None and sid is None
+        if not_shared:
             self.layer_lbl.setText('<span style="color:#e0a030">The selected layer is not shared '
                                    '(only paint layers and groups are).</span>')
-        else:
-            self.layer_lbl.setText("Selected %s <b>%s</b> is shared with everyone."
-                                   % ("group" if kind == "group" else "layer", html.escape(name or "")))
+        self.layer_lbl.setVisible(not_shared)

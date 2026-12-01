@@ -9,11 +9,16 @@
 <ol>
 <li>Open the docker: <b>Settings &gt; Dockers &gt; Coop Drawing</b>.</li>
 <li><b>Host:</b> open the document you want to share, type your name, and press <b>Start hosting</b>.
-    Press <b>Copy invite</b> and send the address and code to your partner.
+    Press <b>Copy invite</b> and send the copied line (your address and the session code) to your partner.
     The first time, Windows may ask whether Krita may accept network connections. Allow it for private networks.</li>
-<li><b>Join:</b> on the other computer, open the <b>Join</b> tab, enter the address and code, and press <b>Join</b>.
+<li><b>Join:</b> on the other computer, open the <b>Join</b> tab, paste the invite, and press <b>Join</b>.
     A new document opens with the host's layers.</li>
 </ol>
+<p>The address in the invite is the one the internet sees for the host's computer (with a VPN switched on:
+the VPN's). To find it, Krita asks a public "what is my address" service (api.ipify.org or
+checkip.amazonaws.com) when you start hosting and every two minutes while you host; nothing but that
+request is sent. If the lookup fails, the invite contains the address in your own network instead.
+The port is the one set on the Host tab: with a VPN's port forwarding, set it to the forwarded port.</p>
 <p>Everyone needs the same version of the co-op build of Krita; a partner whose version speaks another protocol is refused.</p>
 
 <h2>Drawing together</h2>
@@ -36,7 +41,7 @@ last change, for everyone. Your partner's work is never undone. Paint they put o
 without your paint in it: the picture becomes what it would be if you had not made that change.
 It doesn't matter who undoes first: if everyone undoes everything, the canvas is back to how it started.
 Redo works the same way. The docker also has <b>Undo mine</b> and <b>Redo mine</b>
-buttons, plus a count of your undo steps.</p>
+buttons.</p>
 <ul>
 <li><b>What Ctrl+Z skips:</b> layer changes (add, delete, move, rename, opacity...), selections, and edits on layers
     that aren't shared. Ctrl+Z stops there with a message; press it again to undo your painting before them.
