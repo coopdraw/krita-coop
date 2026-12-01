@@ -394,7 +394,7 @@ index ae0043f..d3fab5a 100644
       * Returns true if there are no jobs running in the context
       *
 diff --git a/libs/libkis/Document.cpp b/libs/libkis/Document.cpp
-index e1cfd9a..02d484c 100644
+index e1cfd9a..01d640a 100644
 --- a/libs/libkis/Document.cpp
 +++ b/libs/libkis/Document.cpp
 @@ -834,6 +834,68 @@ bool Document::tryBarrierLock()
@@ -403,7 +403,7 @@ index e1cfd9a..02d484c 100644
  
 +int Document::coopApiVersion() const
 +{
-+    return 2;
++    return 3;
 +}
 +
 +void Document::coopSetTracking(bool enabled)
@@ -467,7 +467,7 @@ index e1cfd9a..02d484c 100644
  {
      if (!d->document || !d->document->image()) return;
 diff --git a/libs/libkis/Document.h b/libs/libkis/Document.h
-index 240d609..5fa8a70 100644
+index 240d609..197db5a 100644
 --- a/libs/libkis/Document.h
 +++ b/libs/libkis/Document.h
 @@ -1049,6 +1049,69 @@ newDoc.setGridConfig(newDocGrid)
@@ -476,8 +476,8 @@ index 240d609..5fa8a70 100644
  
 +    /**
 +     * @brief [co-op build] coopApiVersion
-+     * @return the version of the coop* functions of Document and Node (currently 2;
-+     * in version 1 coopPause() could wait forever).
++     * @return the version of the coop* functions of Document and Node (currently 3:
++     * Node::coopClearOverlay() was added; in version 1 coopPause() could wait forever).
 +     * These functions exist only in the co-op build of Krita; a script should test for
 +     * them with hasattr().
 +     */
@@ -541,10 +541,18 @@ index 240d609..5fa8a70 100644
  
      friend class Krita;
 diff --git a/libs/libkis/Node.cpp b/libs/libkis/Node.cpp
-index b1c1078..51d00f2 100644
+index b1c1078..c82fadf 100644
 --- a/libs/libkis/Node.cpp
 +++ b/libs/libkis/Node.cpp
-@@ -66,6 +66,9 @@
+@@ -7,6 +7,7 @@
+ #include <QScopedPointer>
+ #include <QUuid>
+ 
++#include <KoColor.h>
+ #include <KoColorSpace.h>
+ #include <KoColorSpaceRegistry.h>
+ #include <KoColorTransformation.h>
+@@ -66,6 +67,9 @@
  
  #include "LibKisUtils.h"
  #include <kis_layer_utils.h>
@@ -554,7 +562,7 @@ index b1c1078..51d00f2 100644
  
  #include "PaintingResources.h"
  #include "KisMainWindow.h"
-@@ -610,6 +613,96 @@ bool Node::setPixelData(QByteArray value, int x, int y, int w, int h)
+@@ -610,6 +614,137 @@ bool Node::setPixelData(QByteArray value, int x, int y, int w, int h)
      return true;
  }
  
@@ -648,14 +656,55 @@ index b1c1078..51d00f2 100644
 +    return true;
 +}
 +
++bool Node::coopClearOverlay(QByteArray mask, int x, int y, int w, int h)
++{
++    if (!d->node || w <= 0 || h <= 0 || mask.length() < w * h) return false;
++
++    KisIndirectPaintingSupport *indirect =
++        dynamic_cast<KisIndirectPaintingSupport*>(d->node.data());
++    if (!indirect) return false;
++
++    // never block here, and never touch the node while its stroke is merged
++    // (see coopSetPixelData())
++    if (!indirect->tryLockTemporaryTargetForRead()) return false;
++
++    /**
++     * The caller holds the image's processing paused (Document::coopPause()), so
++     * neither the stroke nor an update job uses the temporary device right now.
++     * A transparent pixel in it means "the stroke did not paint here": the stroke
++     * simply paints on from that when it comes back to such a pixel.
++     */
++    KisPaintDeviceSP tmp = indirect->temporaryTarget();
++    if (tmp) {
++        const int ps = tmp->pixelSize();
++        QByteArray buf(w * h * ps, 0);
++        tmp->readBytes((quint8*)buf.data(), x, y, w, h);
++        const KoColor def = tmp->defaultPixel();
++        bool changed = false;
++        for (int i = 0; i < w * h; i++) {
++            if (mask.at(i)) {
++                memcpy(buf.data() + i * ps, def.data(), ps);
++                changed = true;
++            }
++        }
++        if (changed) {
++            tmp->writeBytes((const quint8*)buf.constData(), x, y, w, h);
++        }
++    }
++
++    indirect->unlockTemporaryTargetAfterRead();
++
++    return true;
++}
++
  QRect Node::bounds() const
  {
      if (!d->node) return QRect();
 diff --git a/libs/libkis/Node.h b/libs/libkis/Node.h
-index ce63d3f..5980cda 100644
+index ce63d3f..af55683 100644
 --- a/libs/libkis/Node.h
 +++ b/libs/libkis/Node.h
-@@ -447,6 +447,43 @@ public Q_SLOTS:
+@@ -447,6 +447,59 @@ public Q_SLOTS:
       */
      bool setPixelData(QByteArray value, int x, int y, int w, int h);
  
@@ -695,6 +744,22 @@ index ce63d3f..5980cda 100644
 +     * asked to update the node during that; try again later).
 +     */
 +    bool coopSetPixelData(QByteArray value, int x, int y, int w, int h);
++
++    /**
++     * @brief [co-op build] coopClearOverlay takes pixels out of the stroke that is being
++     * painted over this node in "Wash" mode: in the stroke's temporary device they become
++     * transparent, as if the stroke had not painted there. With coopSetPixelData() for the
++     * same area right after it, the canvas then shows what was written instead of the
++     * stroke; the stroke itself goes on undisturbed.
++     *
++     * Call it only between a successful Document::coopPause() and Document::coopResume().
++     *
++     * @param mask one byte per pixel of the area, row by row; non-zero: clear this pixel
++     * @return false if nothing was done: not enough mask bytes, the node can't have such a
++     * stroke, or a finished stroke is being merged into it at this moment (try again later).
++     * True also if no such stroke is being painted (there is nothing to clear then).
++     */
++    bool coopClearOverlay(QByteArray mask, int x, int y, int w, int h);
 +
      /**
       * @brief bounds return the exact bounds of the node's paint device
@@ -756,16 +821,17 @@ index 44c30c6..e8f70bb 100644
  
  };
 diff --git a/plugins/extensions/pykrita/sip/krita/Node.sip b/plugins/extensions/pykrita/sip/krita/Node.sip
-index f3247b4..f3b2272 100644
+index f3247b4..1075506 100644
 --- a/plugins/extensions/pykrita/sip/krita/Node.sip
 +++ b/plugins/extensions/pykrita/sip/krita/Node.sip
-@@ -65,6 +65,9 @@ public Q_SLOTS:
+@@ -65,6 +65,10 @@ public Q_SLOTS:
      QByteArray pixelDataAtTime(int x, int y, int w, int h, int time) const;
      QByteArray projectionPixelData(int x, int y, int w, int h) const;
      bool setPixelData(QByteArray value, int x, int y, int w, int h);
 +    QByteArray coopPixelData(int x, int y, int w, int h) const;
 +    bool coopOverlayActive() const;
 +    bool coopSetPixelData(QByteArray value, int x, int y, int w, int h);
++    bool coopClearOverlay(QByteArray mask, int x, int y, int w, int h);
      QRect bounds() const;
      void move(int x, int y);
      QPoint position() const;

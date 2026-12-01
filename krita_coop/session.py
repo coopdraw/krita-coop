@@ -38,6 +38,7 @@ import traceback
 import uuid as uuidlib
 
 from . import net
+from . import pixops
 from . import protocol as P
 from .replica import UNKNOWN, Replica
 from .server import LOCAL, Server
@@ -113,6 +114,7 @@ class Client(object):
         self.own_command_t = -1e9  # when we last ran a Krita command for someone else's change
         self._frame = None
         self._last_live = -1e9
+        self._tool_action = False  # a tool that replaces content (Transform, a filter...) ran and is not recorded yet
         self.undo = UndoEngine(self)
         self.replica.hist = self.undo.hist
         self.replica.strip_cap = self.cfg.scan_strip_cap
@@ -173,6 +175,11 @@ class Client(object):
                 r.hint(sid, x, y, w, h)
         if self._idle():
             r.clear_touched()  # nothing is being worked on any more
+        # What such tools leave behind is sent as "these pixels are now this", not as paint.
+        if self.doc.activity() not in (None, "", "FREEHAND_STROKE"):
+            self._tool_action = True
+        elif self._tool_action and self._idle() and not r.sealing()                 and (self.undo.hist.broken or self.undo.tracker.state == "sealed"):
+            self._tool_action = False
 
     def mark_modified(self):
         """Pixels written without Krita's command system don't mark the document as changed."""
@@ -662,6 +669,7 @@ class HostSession(Client):
         self.peers = {HOST_ID: self.name}
         self.size = (w, h)
         self.replica.doc = self.doc
+        self.replica.fmt = self.server.fmt
         self.replica.set_geometry(w, h, ps, authoritative=True)
         self.listener.start()
         self.port = self.listener.port
@@ -678,6 +686,8 @@ class HostSession(Client):
         header = {"layer": sid, "pseq": pseq}
         if unit is not None:
             header["unit"] = unit
+        if self._tool_action:
+            header["k"] = 1
         self.server.handle_patch(HOST_ID, header, entries)
 
     def _send_undo(self, kind, unit, req):
@@ -803,6 +813,8 @@ class GuestSession(Client):
             header = {"layer": sid, "pseq": pseq}
             if unit is not None:
                 header["unit"] = unit
+            if self._tool_action:
+                header["k"] = 1
             self.conn.send(P.patch_frame(header, entries))
 
     def _send_undo(self, kind, unit, req):
@@ -898,6 +910,7 @@ class GuestSession(Client):
             return
         self.size = self._local_size = (w, h)
         self.replica.doc = self.doc
+        self.replica.fmt = pixops.channel_format(str(info.get("depth") or "U8"), ps)
         self.replica.set_geometry(w, h, ps, authoritative=False)
         defaults = set(self.read_structure().nodes)
         tree = Tree.from_nested(header.get("tree"))

@@ -54,9 +54,12 @@ class KritaDoc(object):
         self._depth = document.colorDepth()
         self._ps = None
         self.native = False  # the co-op build's extra API is there
+        self.can_bake = False  # ... including Node.coopClearOverlay() (API version 3)
         try:
             # (version 1 had a coopPause() that could wait forever)
-            self.native = hasattr(document, "coopApiVersion") and document.coopApiVersion() >= 2
+            version = document.coopApiVersion() if hasattr(document, "coopApiVersion") else 0
+            self.native = version >= 2
+            self.can_bake = version >= 3
         except Exception:  # noqa: BLE001
             self.native = False
         self._paused = False
@@ -226,10 +229,15 @@ class KritaDoc(object):
         n = self._nodes.get(u)
         return bool(self.native and n is not None and n.coopOverlayActive())
 
-    def write_tile(self, u, x, y, w, h, data):
+    def write_tile(self, u, x, y, w, h, data, clear=None):
         """Returns False if nothing was written and the tile has to be tried again later: the
-        co-op build refuses to write into a layer while a finished stroke is merged into it."""
+        co-op build refuses to write into a layer while a finished stroke is merged into it.
+
+        ``clear`` (one byte per pixel, needs ``can_bake``): pixels to take out of the Wash stroke
+        being painted over the layer, so that what is written there shows."""
         if self.native:
+            if clear is not None and not self._nodes[u].coopClearOverlay(clear, x, y, w, h):
+                return False
             return bool(self._nodes[u].coopSetPixelData(data, x, y, w, h))  # + async update of that area
         self._nodes[u].setPixelData(data, x, y, w, h)
         return True

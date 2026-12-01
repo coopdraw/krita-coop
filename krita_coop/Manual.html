@@ -20,18 +20,20 @@
 <ul>
 <li>Every layer is shared. Everyone can draw on, erase, fill, transform, lock, rename, reorder and delete
     any layer, including the same layer at the same time.</li>
-<li>When two people paint the very same pixels at the same moment, the change that reaches the host last
-    wins for those pixels. Everything else from both strokes is kept.</li>
-<li>Strokes are shared while they are painted, and your partner's paint appears while you are drawing.
-    Three things wait until you finish what you are doing: paint under your own stroke in progress,
-    changes to a layer you have open in Transform, Move or a filter dialog, and layers being added, deleted or moved.</li>
+<li>When two people paint the very same pixels at the same moment, both strokes end up in the picture:
+    the one that reaches the host last is painted over the other.</li>
+<li>Strokes are shared while they are painted, and your partner's paint appears while you are drawing,
+    also where it crosses the stroke you have not finished yet.
+    Two things wait until you finish what you are doing: changes to a layer you have open in Transform, Move
+    or a filter dialog, and layers being added, deleted or moved.</li>
 <li>Instant Preview is switched off during a session and switched back on afterwards.</li>
 <li>Hiding a layer is personal: it only hides it for you.</li>
 </ul>
 
 <h2>Undo</h2>
 <p>In the shared document, Ctrl+Z (Cmd+Z on a Mac), Edit &gt; Undo and the toolbar button undo <b>your own</b>
-last change, for everyone. Your partner's work is never undone, and paint they put on top of yours stays.
+last change, for everyone. Your partner's work is never undone. Paint they put on top of yours stays,
+without your paint in it: the picture becomes what it would be if you had not made that change.
 It doesn't matter who undoes first: if everyone undoes everything, the canvas is back to how it started.
 Redo works the same way. The docker also has <b>Undo mine</b> and <b>Redo mine</b>
 buttons, plus a count of your undo steps.</p>

@@ -232,6 +232,7 @@ class NativeFakeDoc(FakeDoc):
         self.refused_pauses = 0
         self.refused_writes = 0  # writes Krita refused because the layer was being merged
         self.live_writes = 0  # writes while a stroke was held
+        self.bakes = 0  # writes that also took pixels out of the stroke's overlay
         self.settles = 0
 
     # ---- simulated user actions ------------------------------------------------
@@ -310,10 +311,22 @@ class NativeFakeDoc(FakeDoc):
     def overlay_active(self, u):
         return u in self.overlays
 
-    def write_tile(self, u, x, y, w, h, data):
+    can_bake = True
+
+    def write_tile(self, u, x, y, w, h, data, clear=None):
         if u in self.merging:
             self.refused_writes += 1
             return False
+        if clear is not None:  # take these pixels out of the stroke's overlay
+            ov = self.overlays.get(u)
+            self.bakes += 1
+            if ov is not None:
+                for r in range(h):
+                    off = (y + r) * self.w + x
+                    row = clear[r * w:(r + 1) * w]
+                    for i in range(w):
+                        if row[i]:
+                            ov[1][off + i] = 0
         if not self.idle:
             if self.paused:
                 self.live_writes += 1

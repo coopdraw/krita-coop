@@ -2,7 +2,10 @@
 
 The server never touches a Krita document.  It holds the layer tree and the
 compressed content of every tile, merges incoming patches pixel by pixel in
-arrival order, and broadcasts the result.  Because it is plain data it can
+arrival order, and broadcasts the result.  A patch says what its pixels were on
+the sender's canvas and what they became; where the host has other content by
+now, the change is re-applied on that (``pixops.apply_edit``) instead of
+overwriting it.  Because it is plain data it can
 merge and relay immediately, even while the host is in the middle of a stroke.
 
 The host's own Krita document is just another client (peer id 0) that talks
@@ -11,10 +14,11 @@ to this object through direct calls instead of a socket.
 Per-person undo lives here too, the way Drawpile does it.  Every patch made by
 an undoable action ("unit") is kept, per tile, in arrival order on top of a
 base state.  A tile always equals its base with every *live* operation applied
-in order (a patch sets the pixels in its mask).  Undo marks a person's unit
-dead and recomputes its tiles; redo marks it live again.  So the result never
-depends on who undoes first, and when everyone has undone everything the canvas
-is back to its base.  Old units are frozen (no longer undoable) and folded into
+in order.  Undo marks a person's unit dead and recomputes its tiles; redo marks
+it live again.  Later operations are then re-applied on what is under them now,
+so what others painted over an undone stroke stays, without the stroke in it.
+The result never depends on who undoes first, and when everyone has undone
+everything the canvas is back to its base.  Old units are frozen (no longer undoable) and folded into
 the base once nothing older than them is left on a tile.
 """
 
@@ -32,27 +36,33 @@ MAX_OP_BYTES = 384 << 20  # memory for undo history; beyond it the oldest units 
 
 
 class _Op(object):
-    """One person's change to one tile within one unit: set the masked pixels to ``vals``.
+    """One person's change to one tile within one unit: the masked pixels were ``before`` and
+    became ``vals`` (``replace``: no "before" is known, the pixels are simply set).
 
-    While its unit may still grow the op is kept raw (``vals`` bytes, ``mask`` big int) so
-    later patches of the same unit merge into it cheaply; afterwards it is compressed."""
+    While its unit may still grow the op is kept raw (bytes, ``mask`` big int) so later
+    patches of the same unit merge into it cheaply; afterwards it is compressed.
+    ``exact``: so far it was only ever applied on exactly its ``before``."""
 
-    __slots__ = ("pid", "unit", "vals", "mask", "vblob", "mblob", "live", "frozen", "nbytes")
+    __slots__ = ("pid", "unit", "vals", "mask", "before", "replace", "exact", "memo",
+                 "vblob", "mblob", "bblob", "live", "frozen", "nbytes")
 
-    def __init__(self, pid, unit, vals, mask):
+    def __init__(self, pid, unit, vals, mask, before, exact):
         self.pid, self.unit = pid, unit
-        self.vals, self.mask = vals, mask
-        self.vblob = self.mblob = None
+        self.vals, self.mask, self.before = vals, mask, before
+        self.replace = before is None
+        self.exact = exact
+        self.memo = None  # the op's paint colour, once it is needed (pixops.apply_edit)
+        self.vblob = self.mblob = self.bblob = None
         self.live = True
         self.frozen = unit is None
         self.nbytes = 0
 
     def get(self, n, npx, ps):
         if self.vals is not None:
-            return self.vals, self.mask
+            return self.vals, self.mask, self.before
         vals = P.inflate(self.vblob, n)
         m = pixops.full_mask(n) if self.mblob is None else pixops.pixels_to_mask(P.inflate(self.mblob, npx), ps)
-        return vals, m
+        return vals, m, None if self.replace else P.inflate(self.bblob, n)
 
 
 class _Log(object):
@@ -86,6 +96,7 @@ class Server(object):
     def __init__(self, info, deliver_local):
         self.info = dict(info)
         self.w, self.h, self.ps = int(info["w"]), int(info["h"]), int(info["ps"])
+        self.fmt = pixops.channel_format(info.get("depth", "U8"), self.ps)  # None: patches just replace
         self.tree = Tree()
         self.rev = 0
         self.layers = {}
@@ -217,32 +228,35 @@ class Server(object):
             self._begin_unit(pid, unit)
         out = []
         ps = self.ps
+        tool = bool(header.get("k"))  # the result of a tool that replaces content (Transform, a filter...)
         for e in entries:
-            tx, ty, w, h, n, vblob, mblob = e[:7]
+            tx, ty, w, h, n, vblob, mblob, bblob = e[:8]
             if not self._valid(tx, ty, w, h, n):
                 continue
             key = (tx, ty)
             cur_state = L.tiles.get(key)
-            if unit is None and key not in L.logs and mblob is None and pid == LOCAL and len(e) > 7:
+            if unit is None and key not in L.logs and mblob is None and pid == LOCAL and len(e) > 8:
                 # Whole tile from the host's own client (same process): trust its checksum.
-                L.tiles[key] = (vblob, e[7])
-                out.append((tx, ty, w, h, n, vblob, e[7]))
+                L.tiles[key] = (vblob, e[8])
+                out.append((tx, ty, w, h, n, vblob, e[8]))
                 continue
             vals = P.inflate(vblob, n)
             m = pixops.full_mask(n) if mblob is None else pixops.pixels_to_mask(P.inflate(mblob, w * h), ps)
-            if mblob is None:
-                new, blob = vals, vblob
+            # Content published as it is (a whole tile without a unit) and tool results replace
+            # pixels; everything else is an edit of what its sender had there before.
+            before = None
+            if self.fmt is not None and not tool and not (mblob is None and bblob is None and unit is None):
+                before = P.inflate(bblob, n)
+            cur = P.inflate(cur_state[0], n) if cur_state is not None else pixops.zero(n)
+            new, exact = pixops.apply_edit(cur, before, vals, m, n, ps, self.fmt)
+            if new is cur:
+                blob = cur_state[0] if cur_state is not None else None
+            elif new is vals:
+                blob = vblob
             else:
-                cur = P.inflate(cur_state[0], n) if cur_state is not None else pixops.zero(n)
-                new = pixops.select(cur, vals, m, n)
-                if new is cur:
-                    blob = cur_state[0] if cur_state is not None else None
-                elif new is vals:
-                    blob = vblob
-                else:
-                    blob = None if new == pixops.zero(n) else P.deflate(new)
+                blob = None if new == pixops.zero(n) else P.deflate(new)
             crc = zlib.crc32(new)
-            self._log(L, sid, key, pid, unit, cur_state, vals, m, n)
+            self._log(L, sid, key, pid, unit, cur_state, vals, m, n, before, exact)
             L.tiles[key] = (blob, crc)
             out.append((tx, ty, w, h, n, blob, crc))
         self._emit({"t": "tiles", "layer": sid, "origin": pid, "oseq": pseq}, out)
@@ -288,7 +302,7 @@ class Server(object):
             while len(q) > self.max_units:
                 self._freeze((pid, q.popleft()))
 
-    def _log(self, L, sid, key, pid, unit, prev_state, vals, m, n):
+    def _log(self, L, sid, key, pid, unit, prev_state, vals, m, n, before=None, exact=True):
         """Remember an applied patch for undo (only on tiles that have undoable history)."""
         undoable = unit is not None and (pid, unit) in self.units
         lg = L.logs.get(key)
@@ -298,14 +312,20 @@ class Server(object):
             lg = L.logs[key] = _Log(prev_state if prev_state is not None else (None, pixops.zero_crc(n)))
         last = lg.ops[-1] if lg.ops else None
         if undoable and last is not None and last.vals is not None and last.pid == pid and last.unit == unit \
-                and last.live:
-            last.vals = pixops.select(last.vals, vals, m, n)  # same action, nothing in between: merge
+                and last.live and last.exact and exact and last.replace == (before is None):
+            # The same action, nothing in between, and both applied exactly: one operation.
+            # (Its "before" stays what was there before the action first touched a pixel.)
+            if before is not None:
+                last.before = pixops.select(before, last.before, last.mask, n)
+            last.vals = pixops.select(last.vals, vals, m, n)
             last.mask |= m
             return
         if last is not None and last.vals is not None:
             self._compress(last, key)
-        op = _Op(pid, unit if undoable else None, vals, m)
-        op.nbytes = 2 * n
+        if before is not None and m != pixops.full_mask(n):
+            before = pixops.select(pixops.zero(n), before, m, n)
+        op = _Op(pid, unit if undoable else None, vals, m, before, exact)
+        op.nbytes = 3 * n
         self.op_bytes += op.nbytes
         lg.ops.append(op)
         if undoable:
@@ -320,9 +340,11 @@ class Server(object):
         w, h, n = self._geom(*key)
         op.vblob = None if op.vals == pixops.zero(n) else P.deflate(op.vals)
         op.mblob = None if op.mask == pixops.full_mask(n) else P.deflate(pixops.mask_to_pixels(op.mask, n, self.ps))
-        op.vals = op.mask = None
+        op.bblob = None if op.before is None or op.before == pixops.zero(n) else P.deflate(op.before)
+        op.vals = op.mask = op.before = None
+        op.memo = [pixops._UNSET]  # it no longer grows: its paint colour can be kept
         old = op.nbytes
-        op.nbytes = len(op.vblob or b"") + len(op.mblob or b"") + 64
+        op.nbytes = len(op.vblob or b"") + len(op.mblob or b"") + len(op.bblob or b"") + 64
         self.op_bytes += op.nbytes - old
 
     def _close_unit(self, k):
@@ -335,13 +357,16 @@ class Server(object):
                     if op.vals is not None and (op.pid, op.unit) == k:
                         self._compress(op, key)
 
+    def _apply_op(self, state, op, w, h, n):
+        vals, m, before = op.get(n, w * h, self.ps)
+        return pixops.apply_edit(state, before, vals, m, n, self.ps, self.fmt, op.memo)[0]
+
     def _recompute(self, lg, key):
         w, h, n = self._geom(*key)
         state = P.inflate(lg.base[0], n)
         for op in lg.ops:
             if op.live:
-                vals, m = op.get(n, w * h, self.ps)
-                state = pixops.select(state, vals, m, n)
+                state = self._apply_op(state, op, w, h, n)
         return state
 
     def _compact(self, L, key):
@@ -356,8 +381,7 @@ class Server(object):
             if op.live:
                 if state is None:
                     state = P.inflate(lg.base[0], n)
-                vals, m = op.get(n, w * h, self.ps)
-                state = pixops.select(state, vals, m, n)
+                state = self._apply_op(state, op, w, h, n)
             self.op_bytes -= op.nbytes
         if state is not None:
             lg.base = (None if state == pixops.zero(n) else P.deflate(state), zlib.crc32(state))
@@ -408,6 +432,10 @@ class Server(object):
                     hit = True
             if not hit:
                 continue
+            if lg.ops[-1].vals is not None:
+                # An action still going on here must not grow this operation any further: what
+                # it adds from now on was painted on other content than its first part.
+                self._compress(lg.ops[-1], key)
             new = self._recompute(lg, key)
             crc = zlib.crc32(new)
             w, h, n = self._geom(*key)

@@ -9,10 +9,12 @@ For every tile of every shared layer a client tracks:
                 Only stored where it differs from ``srv``.
 
 Local edits are exactly the pixels where the Krita layer differs from ``exp``.
-They are sent as patches (changed pixels + mask).  When the host's content
-for a tile changes, the local tile becomes ``srv + unacked + unsent edits``,
-so nobody's work is lost when two people paint the same area at once: only
-pixels that both changed go to whichever change reached the host last.
+They are sent as patches: the changed pixels, a mask, and what those pixels were
+before (``exp`` there).  With that the host can re-apply an edit on content the
+sender had not seen yet (``pixops.apply_edit``), so when two people paint the
+same pixels at once both strokes end up in the picture, in arrival order.  When
+the host's content for a tile changes, the local tile becomes ``srv + unacked``
+with the unsent local edits re-applied the same way.
 
 Per-person undo (``undo.py``, ``server.py``): every patch for a local edit
 carries the id of the action ("unit") it belongs to, so the host can switch the
@@ -35,7 +37,8 @@ UNKNOWN = "unknown"  # tile state sentinel
 
 class RLayer(object):
     __slots__ = ("sid", "srv", "exp", "unacked", "complete", "authoritative", "default_exp",
-                 "strip_crc", "cursor", "force_left", "pending", "seal_left", "hot", "touched", "busy_n")
+                 "strip_crc", "cursor", "force_left", "pending", "seal_left", "hot", "touched", "busy_n",
+                 "partial")
 
     def __init__(self, sid, nty, authoritative, default_exp):
         self.sid = sid
@@ -53,6 +56,7 @@ class RLayer(object):
         self.hot = set()  # strips Krita reported as just changed (co-op build): read these first
         self.touched = set()  # tiles changed locally since the running stroke/tool action began
         self.busy_n = 0  # reads in a row that came back "busy" (a stroke being merged)
+        self.partial = {}  # pending tiles written as far as a stroke in progress allows -> state seen then
 
 
 class Replica(object):
@@ -71,6 +75,7 @@ class Replica(object):
         self._rr = 0
         self.hist = None  # undo.History, set by the session
         self.strip_cap = None  # tests: at most this many strips per scan()/seal_now() call
+        self.fmt = None  # pixops.channel_format() of the document; None: edits just replace pixels
 
     # ---- undo history hooks (guarded) ------------------------------------------------
     def _h(self, name, *args):
@@ -168,6 +173,8 @@ class Replica(object):
         for L in self.layers.values():
             if L.touched:
                 L.touched = set()
+            if L.partial:
+                L.partial = {}
 
     def has_pending(self):
         return any(L.pending for L in self.layers.values())
@@ -230,15 +237,15 @@ class Replica(object):
                         L.pending.add(key)
             L.default_exp = None
 
-    # ---- applying the host's content locally (image idle) ---------------------------------
+    # ---- applying the host's content locally ----------------------------------------------
     def apply(self, budget, active_sid=None, live=None, hold=()):
         """Write changed host tiles into the document. Returns True if anything was written.
 
         ``live`` is None when no stroke is running.  The co-op build can also write while one is
-        (the caller holds it paused); what is being worked on has to wait all the same:
+        (the caller holds it paused):
 
-        * ``"paint"`` - a brush stroke: only the tiles under a Wash stroke in progress wait (the
-          layer itself doesn't contain that stroke yet; writing there would bake it in twice);
+        * ``"paint"`` - a brush stroke: everything is written; only the newest pixels of the
+          stroke itself, the ones not sent yet, wait until they have been (``_apply_key``);
         * ``"tool"`` - any other action (Transform, Move, a filter...): the layers it has touched,
           and the layers in ``hold`` (the selected ones: what such a tool works on), wait
           entirely, because such tools replace the layer with their own result at the end.
@@ -258,26 +265,42 @@ class Replica(object):
                     continue
                 overlay = self.doc.overlay_active(u)
             for key in list(L.pending):
-                if overlay and key in L.touched:
-                    continue
                 if time.perf_counter() >= deadline:
                     return wrote
-                L.pending.discard(key)
-                r = self._apply_key(L, u, key, overlay)
-                if r is None:
-                    L.pending.add(key)  # under the stroke being painted: later
-                elif r:
+                r, done = self._apply_key(L, u, key, overlay)
+                if done:
+                    L.pending.discard(key)
+                    L.partial.pop(key, None)
+                if r:
                     wrote = True
         return wrote
 
     def _apply_key(self, L, u, key, overlay=False):
-        """Make one local tile ``srv + unacked + unsent local edits``. Returns True if it wrote,
-        None if the tile has to wait (``overlay``: a Wash stroke is being painted over the layer)."""
+        """Bring one local tile up to date with the host: ``srv + unacked``, with local edits that
+        have not been sent yet re-applied on top.  Returns ``(wrote, done)``; a tile that is not
+        done stays pending.
+
+        ``overlay``: a Wash stroke is being painted over the layer.  The layer itself doesn't
+        contain that stroke, Krita shows it on top.  Then, for every pixel:
+
+        * no stroke there: the host's content is written;
+        * stroke there, already sent, and the host has just that: nothing to do;
+        * stroke there, already sent, but the host has something else (someone painted over
+          it): the host's content is written and the pixel is taken out of the stroke's
+          overlay, so that it shows; the stroke simply paints on from there;
+        * stroke there and not sent yet: waits until it has been sent (so the tile isn't done).
+        """
         tx, ty = key
         w, h, n = self.geom(tx, ty)
+        ps = self.ps
         s = L.srv.get(key)
         if s is None:
-            return False
+            return False, True
+        e = L.exp.get(key, UNKNOWN)
+        if overlay:
+            stamp = (s[1], None if e is UNKNOWN else e[1], len(L.unacked.get(key, ())))
+            if L.partial.get(key) == stamp:
+                return False, False  # nothing has changed since this tile was last looked at
         try:
             base = P.inflate(s[0], n)
         except P.ProtocolError:
@@ -285,36 +308,65 @@ class Replica(object):
         if base is None or zlib.crc32(base) != s[1]:
             L.srv.pop(key, None)
             self.request_resync(L.sid)
-            return False
+            return False, True
         for _, vblob, mblob in L.unacked.get(key, ()):
             vals = P.inflate(vblob, n)
-            m = pixops.full_mask(n) if mblob is None else pixops.pixels_to_mask(P.inflate(mblob, w * h), self.ps)
+            m = pixops.full_mask(n) if mblob is None else pixops.pixels_to_mask(P.inflate(mblob, w * h), ps)
             base = pixops.select(base, vals, m, n)
         x, y = tx * TILE, ty * TILE
         local = self.doc.read_tile(u, x, y, w, h)
         if local is None or len(local) != n:
-            return False
+            return False, True
+        shown, ov = local, 0
         if overlay:
             shown = self.doc.read_tile_shown(u, x, y, w, h)
-            if shown is None or shown != local:
-                return None
-        e = L.exp.get(key, UNKNOWN)
-        if e is UNKNOWN or zlib.crc32(local) == e[1]:
-            target = base
-        else:  # keep local edits that have not been sent yet
-            unsent = pixops.diff_mask(P.inflate(e[0], n), local, self.ps)
-            target = pixops.select(base, local, unsent, n)
+            if shown is None or len(shown) != n:
+                return False, False  # the stroke is being merged into the layer right now
+            ov = pixops.diff_mask(local, shown, ps)  # where the stroke shows
+        if e is UNKNOWN:
+            if ov:
+                return False, False  # no telling yet what of this is ours
+            ev, unsent = None, 0
+        elif zlib.crc32(shown) == e[1]:
+            ev, unsent = shown, 0
+        else:
+            ev = P.inflate(e[0], n)
+            unsent = pixops.diff_mask(ev, shown, ps)
+        target = base
+        mine = unsent & ~ov
+        if mine:  # unsent edits in the layer itself: the same edits, on the host's content
+            target = pixops.apply_edit(base, ev, local, mine, n, ps, self.fmt)[0]
+        keep = unsent & ov  # the stroke's newest pixels: after they have been sent
+        bake = 0
+        if ov:
+            sent = ov & ~unsent
+            other = (pixops.diff_mask(base, shown, ps) & sent) if sent else 0
+            if other:  # the host has something else there than our stroke
+                if getattr(self.doc, "can_bake", False):
+                    bake = other
+                else:
+                    keep |= other
+        new_local = pixops.select(target, local, ov & ~bake, n) if ov else target
         wrote = False
-        if target != local:
-            if self.doc.write_tile(u, x, y, w, h, target) is False:
-                return None  # refused (a stroke is being merged into the layer): later
+        if new_local != local or bake:
+            if bake:
+                ok = self.doc.write_tile(u, x, y, w, h, new_local, pixops.mask_to_pixels(bake, n, ps))
+            else:
+                ok = self.doc.write_tile(u, x, y, w, h, new_local)
+            if ok is False:
+                return False, False  # refused (a stroke is being merged into the layer): later
             L.strip_crc[ty] = None
             wrote = True
+        if keep:
+            held = pixops.select(base, ev, keep, n)
+            L.exp[key] = (None if held == pixops.zero(n) else P.deflate(held), zlib.crc32(held))
+            L.partial[key] = (s[1], L.exp[key][1], len(L.unacked.get(key, ())))
+            return wrote, False
         if key in L.unacked:
             L.exp[key] = (None if base == pixops.zero(n) else P.deflate(base), zlib.crc32(base))
         else:
             L.exp.pop(key, None)
-        return wrote
+        return wrote, True
 
     # ---- sealing: re-read whole layers so an action is completely recorded ----------------------
     def arm(self, sids):
@@ -479,18 +531,22 @@ class Replica(object):
                 if tile == pixops.zero(n):
                     L.exp[key] = (None, lc)  # transparent tiles need not be sent for new layers
                     continue
-                pubs.append((tx, ty, w, h, n, P.deflate(tile), None, lc))
+                pubs.append((tx, ty, w, h, n, P.deflate(tile), None, None, lc))
                 continue
             elif lc == ex[1]:
                 continue
             else:
-                m = pixops.diff_mask(P.inflate(ex[0], n), tile, ps)
+                old = P.inflate(ex[0], n)
+                m = pixops.diff_mask(old, tile, ps)
                 if m == 0:
                     L.exp[key] = (ex[0], lc)
                     continue
                 vblob = None if tile == pixops.zero(n) else P.deflate(tile)
                 mblob = None if m == pixops.full_mask(n) else P.deflate(pixops.mask_to_pixels(m, n, ps))
-                edits.append((tx, ty, w, h, n, vblob, mblob, lc))
+                # what these pixels were before: lets the host re-apply the edit on other content
+                was = pixops.select(pixops.zero(n), old, m, n)
+                bblob = None if was == pixops.zero(n) else P.deflate(was)
+                edits.append((tx, ty, w, h, n, vblob, mblob, bblob, lc))
         if pubs:
             self._send(L, pubs, None)
             self._h("local_unrecorded", L, self)
@@ -500,7 +556,7 @@ class Replica(object):
 
     def _send(self, L, entries, unit):
         self.pseq += 1
-        for tx, ty, w, h, n, vblob, mblob, lc in entries:
+        for tx, ty, w, h, n, vblob, mblob, _bblob, lc in entries:
             key = (tx, ty)
             L.exp[key] = (vblob, lc)
             L.unacked.setdefault(key, []).append((self.pseq, vblob, mblob))

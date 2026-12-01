@@ -268,7 +268,7 @@ class CoopDocker(DockWidget):
         if u.get("broken"):
             self.undo_lbl.setText('<span style="color:#d9534f">Undo is off for this session (internal error).</span>')
         else:
-            text = "Your undo: %d &middot; redo: %d" % (u.get("undo", 0), u.get("redo", 0))
+            text = "Your undo: %d  |  redo: %d" % (u.get("undo", 0), u.get("redo", 0))
             if u.get("waiting"):
                 text += ' <span style="color:gray">- %s</span>' % WAITING_TEXT.get(u["waiting"], "")
             self.undo_lbl.setText(text)

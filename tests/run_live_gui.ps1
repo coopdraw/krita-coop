@@ -6,10 +6,14 @@
 # put into the build's plugin folder for the duration of the test and enabled through
 # KRITA_FORCE_PYTHON_PLUGINS, so your Krita settings are not changed.
 # A Krita window opens for the duration of the test (about a minute) and is closed again.
+# It has to be the active window while the hand-drawn strokes are made (parts C and D), so it
+# takes the keyboard focus for a few seconds; -Screen puts it on another display.
 param(
     # the build tree: %KRITA_DEV%, or the folder krita-dev in this repository
     [string]$KritaDev = $(if ($env:KRITA_DEV) { $env:KRITA_DEV } else { Join-Path (Split-Path -Parent $PSScriptRoot) "krita-dev" }),
-    [int]$TimeoutSec = 600
+    [int]$TimeoutSec = 600,
+    # show the test window on this display (part of its name, e.g. DISPLAY1); default: where Krita opens
+    [string]$Screen = $env:COOP_TEST_SCREEN
 )
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -38,6 +42,7 @@ set KRITA_DEV=$KritaDev
 call "$kenv"
 set KRITA_FORCE_PYTHON_PLUGINS=coop_selftest
 set COOP_SELFTEST_DIR=$here
+set COOP_TEST_SCREEN=$Screen
 set NOSPLASH=1
 start "" "$krita" --resource-location "$res"
 "@ | Set-Content -Encoding ascii $bat

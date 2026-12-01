@@ -86,7 +86,7 @@ krita-build\windows\kritarunner-test.bat krita_integration          # real Krita
 powershell -ExecutionPolicy Bypass -File tests\run_live_gui.ps1     # real brush strokes; opens Krita for a minute
 ```
 
-`run_live_gui.ps1` is the one that proves the build: it runs inside the real application with the engine that was built in, paints with Krita's own brush engine in Wash and Build-up mode and with a mouse-driven stroke that stays open like a pen stroke, and checks that strokes are seen while they are painted, that pixels written while a stroke is held are not lost, and a whole host + guest session including undo (49 checks). The same test runs on macOS through `krita-build/mac/build.sh gui`; run it on both after changing the patch, because the two machines hit different timing. It uses its own resource folder and does not change your Krita settings.
+`run_live_gui.ps1` is the one that proves the build: it runs inside the real application with the engine that was built in, paints with Krita's own brush engine in Wash and Build-up mode and with a mouse-driven stroke that stays open like a pen stroke, and checks that strokes are seen while they are painted, that pixels written while a stroke is held are not lost, a whole host + guest session including undo, and a guest painting across the host's unfinished stroke (seen at once, and whole again after the host's undo) (59 checks). The hand-drawn parts need Krita's window to be the active one; `-Screen DISPLAY1` (part of a display's name) puts it on another display. The same test runs on macOS through `krita-build/mac/build.sh gui`; run it on both after changing the patch, because the two machines hit different timing. It uses its own resource folder and does not change your Krita settings.
 
 ## What the patch adds
 
@@ -97,6 +97,7 @@ powershell -ExecutionPolicy Bypass -File tests\run_live_gui.ps1     # real brush
 | `KisImage::hasStrokesForCoop()`, `currentStrokeId()` | "is a stroke running, and which kind" without locking |
 | `KisIndirectPaintingSupport::tryLockTemporaryTargetForRead()` | non-blocking read lock on the Wash overlay |
 | `Node.coopPixelData()`, `coopOverlayActive()`, `coopSetPixelData()` | Python: read with the Wash stroke in progress; write with an async update of that area |
+| `Node.coopClearOverlay(mask, x, y, w, h)` | Python: take pixels out of the Wash stroke in progress (transparent in its temporary device), so that what is written under them shows; the stroke paints on from there (API version 3) |
 | `Document.coopApiVersion()`, `coopSetTracking()`, `coopTakeDirty()`, `coopIsIdle()`, `coopHasStrokes()`, `coopActivity()`, `coopPause()`, `coopResume()` | Python side of the above |
 | `plugins/python/CMakeLists.txt`, `PythonPluginManager` | installs `krita_coop` with Krita's own plugins, on by default; a module described twice (an old copy in the user's folder) is listed once |
 | `KRITA_FORCE_PYTHON_PLUGINS` | environment variable that enables Python plugins for one run (used by the tests) |

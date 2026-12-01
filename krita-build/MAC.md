@@ -65,6 +65,6 @@ What the stages do, and where it comes from:
 
 1. Start it. **Settings > Dockers > Coop Drawing** must be there without installing anything, and during a session the docker's status must end with "Live mode: ...".
 2. `build.sh check` (also run by the workflow): `tests/krita_bundled_probe.log` must say `native: True`, and `tests/krita_integration.log` must end with `RESULT: OK`.
-3. Engine tests, no Krita needed: `python3 -m unittest discover -s tests` (81 tests, plus 13 for the moc cache).
+3. Engine tests, no Krita needed: `python3 -m unittest discover -s tests` (100 tests, plus 13 for the moc cache).
 4. Real brush strokes: `build.sh gui` (or the **macOS check** workflow). It puts the tiny plugin `tests/selftest_plugin/coop_selftest` next to Krita's own Python plugins, starts the app with `KRITA_FORCE_PYTHON_PLUGINS=coop_selftest`, `COOP_SELFTEST_DIR=<tests folder>` and `--resource-location <an empty folder>`, waits for `DONE` in `tests/krita_live_gui.log`, and closes Krita. Every line of that log must start with PASS.
 5. A real session with the Windows host, with a pen. Nothing automatic covers this.

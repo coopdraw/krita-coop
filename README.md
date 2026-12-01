@@ -10,7 +10,7 @@ The co-op build is standard Krita plus two things from this repository. Neither 
 
 | Part | Where | What it does |
 |---|---|---|
-| Core patch | `krita-patches/coop-core.patch` (C++, about 470 lines) | Lets code inside Krita see a stroke before it ends, hold a running stroke for a moment, write pixels with a partial repaint, and learn which parts of which layers changed. |
+| Core patch | `krita-patches/coop-core.patch` (C++, about 600 lines) | Lets code inside Krita see a stroke before it ends, hold a running stroke for a moment, write pixels with a partial repaint, and learn which parts of which layers changed. |
 | Co-op engine | `krita_coop/` (Python) | Everything else: networking, the host's master copy, merging everyone's pixels, per-person undo, the docker. |
 
 The engine is built into the co-op build as one of Krita's own Python plugins and is switched on by default. There is nothing to install separately: start the co-op build and open **Settings > Dockers > Coop Drawing**.
@@ -27,14 +27,14 @@ If an older, separately installed "Coop Drawing" plugin is still in Krita's reso
 ## What sharing looks like
 
 * **Others see your stroke while you paint it**, including brushes in *Wash* mode (most of Krita's brushes).
-* **You see what others paint while you are mid-stroke.** Your stroke is held between two of its steps for a few milliseconds while their pixels are written.
+* **You see what others paint while you are mid-stroke,** also where their paint crosses the stroke you have not finished. Your stroke is held between two of its steps for a few milliseconds while their pixels are written.
+* **Two strokes over the same pixels at the same moment both stay:** the one that reaches the host last is painted over the other, even if neither of you had seen the other's stroke yet.
 * **The canvas repaints only the changed area**, without waiting.
 
 Measured with real brush strokes inside the co-op build (`tests/run_live_gui.ps1`, 2000×1600, host and guest in one Krita): the guest saw a hand-drawn stroke 0.1 s after it began, the host received the guest's paint about 0.1 s after it was drawn while its own pen was still down, and holding a stroke to write 13 tiles took about 1 ms (3 ms at the 95th percentile).
 
 What waits until you finish what you are doing:
 
-* **Tiles under your own Wash stroke.** While your stroke is in progress, other people's paint in the 64×64 tiles it has touched appears when you lift the pen.
 * **Layers under an open tool action** (Transform, Move, a filter dialog): changes to those layers appear when the action is finished. Other layers keep updating.
 * **Layer structure** (new, deleted, moved, renamed layers) is applied between strokes.
 * **Instant Preview** is switched off for the session and restored afterwards.
@@ -58,15 +58,15 @@ What waits until you finish what you are doing:
 Krita's brush engines don't produce bit-identical results on different computers, so strokes can't be replayed on the other side as Drawpile does. The engine syncs **pixels** instead.
 
 * **The host keeps a master copy.** It runs a small server inside its Krita, holding the authoritative layer tree and every 64×64 tile in compressed form. The host's own document is just another client of that server. Because the server is plain data, it merges and relays guests' changes immediately, even while the host is mid-stroke.
-* **Clients send only the pixels they changed.** Krita reports which parts of which layers were just changed (core patch). Each client re-reads those under a small per-frame time budget, including a Wash stroke still in progress, compares each tile with what it expects the tile to contain, and sends a patch of the changed pixels plus a per-pixel mask. A slow re-read of everything runs as a safety net.
-* **The host merges patches pixel by pixel, in arrival order,** and broadcasts the merged tiles.
-* **Clients merge the result back in.** When a merged tile comes back, a client rebuilds it as the host's content plus its own unconfirmed and unsent edits. Two people painting the same area of one layer at once therefore both keep their strokes. Only pixels both changed go to whichever change arrived last.
+* **Clients send only the pixels they changed.** Krita reports which parts of which layers were just changed (core patch). Each client re-reads those under a small per-frame time budget, including a Wash stroke still in progress, compares each tile with what it expects the tile to contain, and sends a patch: the changed pixels, a per-pixel mask, and what those pixels were before. A slow re-read of everything runs as a safety net.
+* **The host merges patches pixel by pixel, in arrival order,** and broadcasts the merged tiles. Where the host's content is still what the sender had before, the new pixels are taken as they are. Where it is something else by now (someone else painted there in the meantime), the change is *re-applied*: the host works out from before and after what was added (which colour, how strongly, or how much was erased) and paints that on what is there now (`pixops.apply_edit`). Results of tools that replace content (Transform, Move, filters) are not re-applied; they overwrite.
+* **Clients merge the result back in.** When a merged tile comes back, a client rebuilds it as the host's content plus its own unconfirmed edits, with unsent edits re-applied the same way. Under a Wash stroke in progress this is done per pixel: where the stroke is not, the host's content is written; where the host has something else than the stroke's already sent pixels (someone painted over them), the host's content is written and those pixels are taken out of the stroke's temporary layer (core patch), so it shows; only pixels of the stroke that have not been sent yet wait, for a few milliseconds.
 * **Layer structure follows the same pattern.** Clients send create, delete, move, regroup and property operations; the server applies them and broadcasts the tree.
 * **Others' pixels are written while you draw.** If a stroke is running, it is held between two of its jobs for a few milliseconds (core patch) while the tiles are merged and written, so no dab is lost; the canvas then repaints just that area. Layer structure from others is applied only when no stroke is in progress. Both use calls that bypass Krita's command system, so they never appear as entries in your undo history. The exceptions are blending-mode changes and the canvas size, which only exist as Krita commands. Remote changes do mark the document as modified, so Krita offers to save what others drew.
 * **Undo is per person and done by the engine.** Krita can't undo correctly on a shared layer: each layer keeps one list of changes, and Ctrl+Z takes back the newest one, whoever made it. So during a session:
   * Each pixel patch you send is tagged with your current *action* (a stroke, fill, transform...). An action is closed once Krita is idle again and the layers you touched have been re-read completely. A stroke started before that joins the same action.
-  * The host keeps the history, as in Drawpile. For every tile it keeps a starting state plus everyone's actions in the order they arrived. Undo switches one of your actions off, and the host recomputes the affected tiles from the starting state and every action still on. Redo switches it back on.
-  * The result doesn't depend on who undoes first. If everyone undoes everything, the canvas returns to how it started. Where your partner painted over your stroke, their paint stays on top after you undo.
+  * The host keeps the history, as in Drawpile. For every tile it keeps a starting state plus everyone's actions in the order they arrived, each with its pixels before and after. Undo switches one of your actions off, and the host recomputes the affected tiles from the starting state and every action still on, re-applying each on what is under it now. Redo switches it back on and gives back exactly the earlier pixels.
+  * The result doesn't depend on who undoes first. If everyone undoes everything, the canvas returns to how it started. Where your partner painted over your stroke, their paint stays after you undo, without your stroke in it: the picture becomes what it would be if you had never made that stroke.
   * The engine takes over Krita's Undo/Redo actions for the shared document only. Other open documents keep Krita's normal undo.
 
 The engine's time on Krita's UI thread during a hand-drawn stroke was about 6 ms per 16 ms frame (13 ms at the 95th percentile) in `tests/run_live_gui.ps1`. Most of it is the pixel comparison, which is still done in Python.
@@ -80,8 +80,8 @@ The engine's time on Krita's UI thread during a hand-drawn stroke was about 6 ms
 
 ## Undo during a session
 
-* **What it undoes:** your own last action on shared paint layers (strokes, fills, erasing, transforms, filters, Clear...), for everyone. Paint someone else put on top of it stays. If someone else's paint covers your change completely, Ctrl+Z skips it, says so, and undoes your change before it.
-* **Overlapping soft edges:** the engine syncs pixels, not brush strokes. Where a soft brush edge was painted over someone else's paint, that edge's pixels already contain the other color. If the other person undoes their paint, a faint tint can stay along your edge until you undo yours as well.
+* **What it undoes:** your own last action on shared paint layers (strokes, fills, erasing, transforms, filters, Clear...), for everyone. Paint someone else put on top of it stays, as if your action had not been there. If undoing would change nothing that is visible (someone's opaque paint covers all of it), Ctrl+Z skips it, says so, and undoes your change before it.
+* **How exact "as if it had not been there" is:** the engine syncs pixels, not brush strokes, so the host has to work out what a later stroke added from its pixels before and after. That is exact where the undone paint was partly transparent, and for erasing. Where a later stroke went over *fully opaque* undone paint, its colour there is taken from the rest of that stroke: exact for a stroke of one colour, an estimate for strokes that change colour along the way (smudge, colour dynamics, gradients). Results of Transform, Move and filters over undone paint keep the pixels they had. Documents with floating-point colour depth (F16, F32) use plain overwriting throughout, as before.
 * **What it can't undo:** layer changes (add, delete, move, rename, opacity, blending mode, lock...), selections, and edits on layers that aren't shared (vector layers, masks...). For these, Ctrl+Z stops with a message, and pressing it again undoes your painting before them. An action that also deleted layers, such as Merge Down, can't be undone during a session. **Deleting a shared layer is final for everyone**, so be careful with Delete Layer during a session.
 * **Not undoable at all:** what was on the canvas when the session started, a layer's first content (new, duplicated or pasted layers), and changes made while a layer was still being shared at the start.
 * **Pressing Ctrl+Z while a tool is open:** with the Transform or Move tool, or a filter dialog, still open, Ctrl+Z is skipped with a hint. Finish or cancel the tool first. If you press Ctrl+Z while a stroke is still finishing, it waits briefly. If you start drawing again first, the undo is cancelled.

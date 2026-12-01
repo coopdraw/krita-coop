@@ -9,8 +9,11 @@ carry pixels in their payload, as a table of fixed-size entries followed by
 zlib-compressed blobs:
 
 * ``tiles`` (host -> everyone): authoritative tile contents after merging.
-* ``patch`` (anyone -> host): pixels someone changed, plus a per-pixel mask of
-  which pixels they changed.  A patch made by an action its author may undo
+* ``patch`` (anyone -> host): pixels someone changed, a per-pixel mask of which
+  pixels they changed, and what those pixels were on the sender's canvas before
+  (so the host can re-apply the change when the content under it differs, see
+  ``pixops.apply_edit``).  ``"k": 1`` in the header marks the result of a tool that
+  replaces content (Transform, Move, filters...).  A patch made by an action its author may undo
   carries ``"unit": <id>`` in its header; ``undo``/``redo`` messages name such
   a unit, and the host answers with ``undone`` (see ``server.py``).
 
@@ -23,13 +26,14 @@ import json
 import struct
 import zlib
 
-PROTO_VERSION = 4  # 4: per-person undo kept by the host (undo/redo/undone, patch "unit")
+PROTO_VERSION = 5  # 5: patches carry the pixels' previous content; 4: per-person undo kept by the host
 APP_ID = "krita-coop"
 TILE = 64
 
 FRAME_HEAD = struct.Struct(">II")
 TILE_ENTRY = struct.Struct(">HHHHIII")  # tx, ty, w, h, raw_len, clen (0 = transparent), crc32
-PATCH_ENTRY = struct.Struct(">HHHHIII")  # tx, ty, w, h, raw_len, vclen (0 = transparent), mclen (0 = every pixel)
+# tx, ty, w, h, raw_len, vclen (0 = transparent), mclen (0 = every pixel), bclen (0 = was transparent)
+PATCH_ENTRY = struct.Struct(">HHHHIIII")
 
 MAX_HEADER = 8 << 20
 MAX_PAYLOAD = 256 << 20
@@ -104,15 +108,15 @@ def tiles_frame(header, entries):
 
 
 def patch_frame(header, entries):
-    """entries: (tx, ty, w, h, raw_len, value_blob_or_None, mask_blob_or_None[, crc])."""
-    table = [PATCH_ENTRY.pack(e[0], e[1], e[2], e[3], e[4], len(e[5]) if e[5] else 0, len(e[6]) if e[6] else 0)
+    """entries: (tx, ty, w, h, raw_len, value_blob_or_None, mask_blob_or_None, before_blob_or_None[, crc])."""
+    table = [PATCH_ENTRY.pack(e[0], e[1], e[2], e[3], e[4], len(e[5]) if e[5] else 0, len(e[6]) if e[6] else 0,
+                              len(e[7]) if e[7] else 0)
              for e in entries]
     blobs = []
     for e in entries:
-        if e[5]:
-            blobs.append(e[5])
-        if e[6]:
-            blobs.append(e[6])
+        for b in e[5:8]:
+            if b:
+                blobs.append(b)
     header = dict(header, t="patch", n=len(entries))
     return Frame(header, b"".join(table) + b"".join(blobs))
 
@@ -148,15 +152,17 @@ def split_patch(header, payload):
     off = n * PATCH_ENTRY.size
     out = []
     for i in range(n):
-        tx, ty, w, h, rl, vclen, mclen = PATCH_ENTRY.unpack_from(payload, i * PATCH_ENTRY.size)
+        tx, ty, w, h, rl, vclen, mclen, bclen = PATCH_ENTRY.unpack_from(payload, i * PATCH_ENTRY.size)
         _check_entry(w, h, rl)
-        if off + vclen + mclen > len(payload):
+        if off + vclen + mclen + bclen > len(payload):
             raise ProtocolError("patch data truncated")
         v = payload[off:off + vclen] if vclen else None
         off += vclen
         m = payload[off:off + mclen] if mclen else None
         off += mclen
-        out.append((tx, ty, w, h, rl, v, m))
+        b = payload[off:off + bclen] if bclen else None
+        off += bclen
+        out.append((tx, ty, w, h, rl, v, m, b))
     return out
 
 

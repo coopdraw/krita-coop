@@ -713,37 +713,203 @@ class ServerHistoryTests(unittest.TestCase):
         srv.handle_ops(LOCAL, {"seq": 1, "ops": [{"op": "create", "id": "L1", "parent": "", "index": 0,
                                                    "type": "paint", "props": {}, "vis": True}]})
         n = 64 * 64 * 4
-        ops = []  # model: (pid, unit, vals, mask) in order; plus live flags
+        fmt = pixops.channel_format("U8", 4)
+        ops = []  # model: [pid, unit, vals, mask, before] in order; plus live flags
         live = {}
         units = {0: 0, 1: 0}
         pseq = 0
+        undone = closed = False
         for step in range(120):
             pid = rnd.choice([0, 1])
             if rnd.random() < 0.6 or not ops:
                 if rnd.random() < 0.3:
                     units[pid] += 1
                 u = units[pid]
-                vals = bytes(rnd.choice([0, 255]) for _ in range(4)) * (64 * 64)
+                # soft paint of one colour, or an eraser, on a random set of pixels
+                colour = bytes(rnd.choice([0, 60, 255]) for _ in range(3))
+                strength = rnd.choice([0.3, 0.7, 1.0])
+                erase = rnd.random() < 0.2
                 pm = bytes(rnd.choice([0, 0, 0, 255]) for _ in range(64 * 64))
+                m = pixops.pixels_to_mask(pm, 4)
+                tile = srv.layers["L1"].tiles.get((0, 0))
+                cur = P.inflate(tile[0], n) if tile else bytes(n)
+                painted = bytearray(cur)
+                for i in range(64 * 64):
+                    if pm[i]:
+                        b = cur[4 * i:4 * i + 4]
+                        painted[4 * i:4 * i + 4] = (b[:3] + bytes([int(b[3] * (1 - strength))]) if erase
+                                                    else paint_over(b, colour, strength))
+                vals = bytes(painted)
+                before = pixops.select(bytes(n), cur, m, n)  # the sender saw the host's content
                 pseq += 1
                 srv.handle_patch(pid, {"layer": "L1", "pseq": pseq, "unit": u},
-                                 [(0, 0, 64, 64, n, P.deflate(vals), P.deflate(pm))])
-                ops.append((pid, u, vals, pixops.pixels_to_mask(pm, 4)))
+                                 [(0, 0, 64, 64, n, P.deflate(vals), P.deflate(pm), P.deflate(before))])
+                last = ops[-1] if ops and not closed else None
+                closed = False
+                if last is not None and (last[0], last[1]) == (pid, u) and live[(pid, u)]:
+                    last[4] = pixops.select(before, last[4], last[3], n)  # one action: one operation
+                    last[2] = pixops.select(last[2], vals, m, n)
+                    last[3] |= m
+                else:
+                    ops.append([pid, u, vals, m, before])
                 live.setdefault((pid, u), True)
             else:
                 pid, u = rnd.choice(sorted(live))
                 kind = "undo" if live[(pid, u)] else "redo"
                 srv.handle_undo(pid, {"t": kind, "unit": u, "req": step})
                 live[(pid, u)] = kind == "redo"
+                undone = closed = True  # (an action that goes on after this starts a new operation)
                 if units[pid] == u:
                     units[pid] += 1  # a client only undoes closed actions: new edits get a new unit
             state = bytes(n)
-            for p, u, vals, m in ops:
+            for p, u, vals, m, before in ops:
                 if live[(p, u)]:
-                    state = pixops.select(state, vals, m, n)
+                    state = pixops.apply_edit(state, before, vals, m, n, 4, fmt)[0]
             tile = srv.layers["L1"].tiles.get((0, 0))
             got = P.inflate(tile[0], n) if tile else bytes(n)
             self.assertEqual(got, state, "step %d" % step)
+            if not undone:  # nothing ever undone: exactly what the patches said
+                plain = bytes(n)
+                for p, u, vals, m, before in ops:
+                    plain = pixops.select(plain, vals, m, n)
+                self.assertEqual(got, plain, "step %d" % step)
+
+
+def paint_over(px4, colour, strength):
+    """One 8-bit pixel (colour channels + alpha) after painting ``colour`` over it."""
+    a = strength
+    sa = px4[3] / 255.0
+    ra = a + sa * (1 - a)
+    if ra <= 0:
+        return bytes(4)
+    out = [int((colour[c] * a + px4[c] * sa * (1 - a)) / ra + 0.5) for c in range(3)]
+    return bytes(out + [int(ra * 255 + 0.5)])
+
+
+def tile_of(colour_at):
+    """A 64x64 RGBA tile from a function (x, y) -> 4 bytes."""
+    return b"".join(colour_at(x, y) for y in range(64) for x in range(64))
+
+
+class UndoUnderLaterPaintTests(unittest.TestCase):
+    """Undoing a stroke that someone has painted over since: what they painted stays, as if
+    the undone stroke had never been there (the host works that out from before/after)."""
+
+    N = 64 * 64 * 4
+    BLUE_C, RED_C, GREY_C = b"\xff\x00\x00", b"\x00\x00\xff", b"\x80\x80\x80"  # (stored B, G, R)
+
+    def setUp(self):
+        self.sent = []
+        self.srv = Server({"w": 64, "h": 64, "ps": 4, "depth": "U8"}, self.sent.append)
+        self.srv.add_local("h")
+        self.srv.peers[1] = self.srv.peers[LOCAL].__class__(1, "g", None)
+        self.srv.handle_ops(LOCAL, {"seq": 1, "ops": [{"op": "create", "id": "L1", "parent": "", "index": 0,
+                                                        "type": "paint", "props": {}, "vis": True}]})
+        self.pseq = 0
+
+    def tile(self):
+        t = self.srv.layers["L1"].tiles.get((0, 0))
+        return P.inflate(t[0], self.N) if t else bytes(self.N)
+
+    def px(self, x, y):
+        t = self.tile()
+        return t[4 * (y * 64 + x):4 * (y * 64 + x) + 4]
+
+    def edit(self, pid, unit, new, seen=None, tool=False):
+        """``pid`` turns the tile into ``new``; it had ``seen`` on its canvas (default: the host's)."""
+        seen = self.tile() if seen is None else seen
+        m = pixops.diff_mask(seen, new, 4)
+        self.pseq += 1
+        header = {"layer": "L1", "pseq": self.pseq, "unit": unit}
+        if tool:
+            header["k"] = 1
+        before = pixops.select(bytes(self.N), seen, m, self.N)
+        self.srv.handle_patch(pid, header, [(0, 0, 64, 64, self.N, P.deflate(new),
+                                             P.deflate(pixops.mask_to_pixels(m, self.N, 4)), P.deflate(before))])
+
+    def stroke(self, pid, unit, colour, strength, where, seen=None, soft=False):
+        """Paint ``colour`` where ``where(x, y)``; ``soft``: with a faint edge of one more pixel."""
+        seen = self.tile() if seen is None else seen
+
+        def at(x, y):
+            b = seen[4 * (y * 64 + x):4 * (y * 64 + x) + 4]
+            if where(x, y):
+                return paint_over(b, colour, strength)
+            if soft and any(where(x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                return paint_over(b, colour, strength * 0.2)
+            return b
+        self.edit(pid, unit, tile_of(at), seen)
+
+    def undo(self, pid, unit, kind="undo"):
+        self.srv.handle_undo(pid, {"t": kind, "unit": unit, "req": 1})
+
+    def assertNear(self, got, want, tol=2):
+        self.assertTrue(all(abs(g - w) <= tol for g, w in zip(got, want)), "%r is not %r" % (bytes(got), bytes(want)))
+
+    def test_transparent_paint_over_an_undone_transparent_stroke(self):
+        """The reported case: my half-transparent blue, then his half-transparent red over it."""
+        self.stroke(LOCAL, 1, self.BLUE_C, 0.5, lambda x, y: 20 <= y < 30)
+        self.stroke(1, 1, self.RED_C, 0.5, lambda x, y: 25 <= x < 35)
+        mixed = self.px(30, 25)
+        self.undo(LOCAL, 1)
+        red_alone = paint_over(bytes(4), self.RED_C, 0.5)
+        self.assertNear(self.px(30, 25), red_alone)  # no purple left where they crossed
+        self.assertNear(self.px(30, 5), red_alone)
+        self.assertEqual(self.px(5, 25), bytes(4))  # the blue is gone
+        self.undo(LOCAL, 1, "redo")
+        self.assertEqual(self.px(30, 25), mixed)  # redo gives back exactly what was there
+
+    def test_soft_stroke_over_an_undone_opaque_stroke(self):
+        """The first screenshot of this bug: an opaque line stayed visible under a soft loop."""
+        self.stroke(LOCAL, 1, self.BLUE_C, 1.0, lambda x, y: 20 <= y < 30)
+        self.stroke(1, 1, self.RED_C, 0.8, lambda x, y: 25 <= x < 35, soft=True)
+        self.undo(LOCAL, 1)
+        self.assertNear(self.px(30, 25), paint_over(bytes(4), self.RED_C, 0.8))
+        self.assertNear(self.px(24, 25), paint_over(bytes(4), self.RED_C, 0.16))  # its faint edge
+        self.assertEqual(self.px(5, 25), bytes(4))
+        for x in range(64):  # nowhere any blue any more
+            self.assertLessEqual(self.px(x, 25)[0], 2, "blue left at x=%d" % x)
+
+    def test_a_colour_that_is_not_pure_over_an_undone_opaque_stroke(self):
+        self.stroke(LOCAL, 1, self.BLUE_C, 1.0, lambda x, y: 20 <= y < 30)
+        self.stroke(1, 1, self.GREY_C, 0.6, lambda x, y: 25 <= x < 35)  # also covers empty canvas
+        self.undo(LOCAL, 1)
+        self.assertNear(self.px(30, 25), paint_over(bytes(4), self.GREY_C, 0.6), tol=3)
+
+    def test_erasing_over_an_undone_stroke_then_redo(self):
+        self.stroke(LOCAL, 1, self.RED_C, 1.0, lambda x, y: y < 10)   # stays
+        self.stroke(LOCAL, 2, self.BLUE_C, 1.0, lambda x, y: 5 <= y < 30)  # over part of it
+        erased = bytearray(self.tile())
+        for y in range(64):
+            for x in range(40, 50):
+                erased[4 * (y * 64 + x) + 3] //= 2  # an eraser at half strength
+        self.edit(1, 1, bytes(erased))
+        self.undo(LOCAL, 2)
+        self.assertNear(self.px(45, 7), self.RED_C + b"\x7f")  # the red under it: half erased as well
+        self.assertEqual(self.px(45, 20), bytes(4))
+        self.assertEqual(self.px(20, 7), self.RED_C + b"\xff")
+        self.undo(LOCAL, 2, "redo")
+        self.assertEqual(self.tile(), bytes(erased))
+
+    def test_both_painting_the_same_pixels_at_once_keeps_both(self):
+        """Neither saw the other's stroke: the later one is painted over the earlier one."""
+        empty = bytes(self.N)
+        self.stroke(LOCAL, 1, self.BLUE_C, 0.5, lambda x, y: 20 <= y < 30, seen=empty)
+        self.stroke(1, 1, self.RED_C, 0.5, lambda x, y: 25 <= x < 35, seen=empty)  # did not see the blue
+        both = paint_over(paint_over(bytes(4), self.BLUE_C, 0.5), self.RED_C, 0.5)
+        self.assertNear(self.px(30, 25), both)
+        self.assertNear(self.px(5, 25), paint_over(bytes(4), self.BLUE_C, 0.5), tol=0)
+        self.undo(LOCAL, 1)
+        self.assertNear(self.px(30, 25), paint_over(bytes(4), self.RED_C, 0.5))
+        self.undo(1, 1)
+        self.assertEqual(self.tile(), empty)
+
+    def test_a_tool_result_replaces_what_is_there(self):
+        self.stroke(LOCAL, 1, self.BLUE_C, 1.0, lambda x, y: 20 <= y < 30)
+        moved = tile_of(lambda x, y: (self.GREY_C + b"\x90") if 25 <= y < 45 else bytes(4))
+        self.edit(1, 1, moved, seen=bytes(self.N), tool=True)  # e.g. a transform that had not seen the blue
+        self.assertEqual(self.px(30, 27), self.GREY_C + b"\x90")  # not painted over the blue: put there
+        self.assertEqual(self.px(30, 22), self.BLUE_C + b"\xff")
 
 
 if __name__ == "__main__":
